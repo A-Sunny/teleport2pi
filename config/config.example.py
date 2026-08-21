@@ -22,17 +22,25 @@ OLLAMA_BASE_URL = "http://localhost:11434"
 
 # Default model to use on startup
 # Must be a model you have pulled via: ollama pull <model>
-DEFAULT_MODEL = "qwen2.5:1.5b"
+DEFAULT_MODEL = "openbmb/minicpm5:q4_K_M"
 
-# How long to wait for Ollama to respond (in seconds)
-# Increase this if your model takes longer than ~2 minutes to generate.
-OLLAMA_REQUEST_TIMEOUT_SECONDS = 300
+# Context window size (tokens).
+# Raspberry Pi 5 8GB:  use 128000  (128k — MiniCPM5 full context)
+# Raspberry Pi 5 4GB:  use 64000   (64k — safer with lower VRAM)
+# Adjust down if you see out-of-memory errors.
+OLLAMA_CONTEXT_SIZE = 128000
+
+# How long to wait for Ollama to respond (in seconds).
+# Set high — deep reasoning and long tool call chains need time.
+# The agent will never be killed mid-task due to a timeout.
+OLLAMA_REQUEST_TIMEOUT_SECONDS = 600
 
 # Available models users can switch between
 AVAILABLE_MODELS = [
+    "openbmb/minicpm5:q4_K_M",
+    "qwen2.5:7b",
     "qwen2.5:1.5b",
-    "qwen2.5",
-    "llama3.2",
+    "llama3.1:8b",
     "mistral",
     "phi3",
     "deepseek-r1",
@@ -67,3 +75,58 @@ SYSTEM_PROMPT = (
     "You are a helpful, concise AI assistant running locally on a Raspberry Pi. "
     "Answer clearly and directly. If you don't know something, say so."
 )
+
+# ----------------------------------------------------------
+# Agent / Tool System
+# Set AGENT_ENABLED = True to unlock tool calling and the skill system.
+# If False, the bot behaves exactly as before (no tools, no agent loop).
+# ----------------------------------------------------------
+AGENT_ENABLED = True
+
+# Maximum number of tool calls per single user request.
+# Prevents infinite loops. Conservative default: 10.
+MAX_TOOL_ITERATIONS = 10
+
+# Workspace directory for filesystem tools.
+# All file operations are sandboxed to this directory.
+# Leave empty to default to the project root (~/teleport2pi).
+# Example: WORKSPACE_DIR = "/home/user/myproject"
+WORKSPACE_DIR = ""
+
+# Maximum seconds a single tool call may run before timing out.
+TOOL_TIMEOUT = 30
+
+# Maximum characters returned by any single tool (file reads, shell output, etc.)
+MAX_TOOL_OUTPUT = 20000
+
+# Seconds before a confirmation request expires (user must click Allow/Deny).
+CONFIRMATION_TIMEOUT_SECONDS = 120
+
+# ----------------------------------------------------------
+# Tool Switches
+# ----------------------------------------------------------
+
+# Shell tool (run_command): HIGH RISK — disabled by default.
+# Allows the model to run arbitrary shell commands in the workspace.
+# Enable only if you understand the security implications.
+SHELL_TOOL_ENABLED = True
+
+# Python execution tool: HIGH RISK — disabled by default.
+# Executes Python code in a subprocess. Isolated but still powerful.
+PYTHON_TOOL_ENABLED = True
+
+# Git tools (git_status, git_diff, git_log, git_commit): safe by default.
+# Only available if the workspace is a git repository.
+GIT_TOOLS_ENABLED = True
+
+# Web search and URL fetch tools.
+# Uses DuckDuckGo HTML (no API key required). No extra dependencies.
+WEB_SEARCH_ENABLED = True
+
+# ----------------------------------------------------------
+# Skills
+# ----------------------------------------------------------
+# Directory containing skill subdirectories (each with a SKILL.md file).
+# Relative paths are resolved from the project root.
+# Example: SKILLS_DIR = "skills"
+SKILLS_DIR = "skills"

@@ -84,7 +84,7 @@ if [ ! -d "$INSTALL_DIR/.git" ]; then
     error_exit "Installation directory is not a git repository. Manual update required."
 fi
 
-if [ ! -d "$INSTALL_DIR/venv" ]; then
+if [ ! -d "$INSTALL_DIR/.venv" ]; then
     error_exit "Virtual environment not found. Please reinstall."
 fi
 
@@ -101,6 +101,7 @@ fi
 log "Creating backup of user data..."
 mkdir -p "$BACKUP_DIR"
 if [ -f "$INSTALL_DIR/config/config.py" ]; then
+    mkdir -p "$BACKUP_DIR/config"
     cp "$INSTALL_DIR/config/config.py" "$BACKUP_DIR/config/"
 else
     log "Warning: config.py not found. Skipping backup."
@@ -109,6 +110,10 @@ if [ -d "$INSTALL_DIR/data" ]; then
     cp -r "$INSTALL_DIR/data" "$BACKUP_DIR/"
 else
     log "Warning: data directory not found. Skipping backup."
+fi
+if [ -d "$INSTALL_DIR/skills" ]; then
+    cp -r "$INSTALL_DIR/skills" "$BACKUP_DIR/"
+    log "Skills directory backed up."
 fi
 log "Backup created at $BACKUP_DIR"
 
@@ -134,11 +139,16 @@ fi
 if [ -d "$BACKUP_DIR/data" ]; then
     cp -r "$BACKUP_DIR/data" "$INSTALL_DIR/"
 fi
+if [ -d "$BACKUP_DIR/skills" ]; then
+    # Merge: copy backed-up skills without overwriting new built-in ones
+    cp -rn "$BACKUP_DIR/skills/." "$INSTALL_DIR/skills/" 2>/dev/null || true
+    log "User skills restored."
+fi
 log "User data restored."
 
 # Update dependencies
 log "Updating Python dependencies..."
-source "$INSTALL_DIR/venv/bin/activate"
+source "$INSTALL_DIR/.venv/bin/activate"
 if ! pip install -r "$INSTALL_DIR/requirements.txt"; then
     error_exit "Failed to update dependencies."
 fi

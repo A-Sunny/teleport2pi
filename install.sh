@@ -235,8 +235,9 @@ with open('$CONFIG_FILE', 'w') as f:
 "
 success "Default model set to: $MODEL"
 
-# ── Create logs dir and launcher script ───────────────────────
+# ── Create logs dir, skills dir, and launcher script ─────────────
 mkdir -p "$INSTALL_DIR/logs"
+mkdir -p "$INSTALL_DIR/skills"
 
 cat > "$INSTALL_DIR/start.sh" << LAUNCHER
 #!/usr/bin/env bash

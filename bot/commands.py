@@ -31,6 +31,18 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /help — list all commands."""
+    # Detect agent enabled status
+    _agent_enabled = False
+    try:
+        import importlib.util as _ilu, os as _os
+        _cfg_path = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "config", "config.py"))
+        _spec = _ilu.spec_from_file_location("config", _cfg_path)
+        _cfg = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_cfg)
+        _agent_enabled = getattr(_cfg, "AGENT_ENABLED", False)
+    except Exception:
+        pass
+
     text = (
         "🤖 *TelePort2PI — Command Reference*\n\n"
         "*Basic*\n"
@@ -52,10 +64,25 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "`/remember <text>` — Manually save a memory\n"
         "`/forget <text>` — Delete memories matching text\n"
         "`/clear_memory` — Wipe all your memories\n\n"
+    )
+
+    if _agent_enabled:
+        text += (
+            "*Agent Mode* 🤖\n"
+            "`/agent` — Enable agent mode (tool calling)\n"
+            "`/normal` — Return to simple chat mode\n"
+            "`/tools` — List available tools\n"
+            "`/skills` — List available skills\n"
+            "`/skill <name>` — Inspect a skill\n"
+            "`/cancel` — Cancel a running agent operation\n\n"
+        )
+
+    text += (
         "_Tip: You can also just send any message to chat directly._\n"
         "_To save something naturally, start with: `remember ...` or `note that ...`_"
     )
     await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
+
 
 
 async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -88,14 +115,25 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     history_len = len(context.user_data.get("history", []))
 
+    # Agent info
+    registry = context.bot_data.get("tool_registry")
+    agent_mode_on = context.user_data.get("agent_mode", False)
+    agent_str = ""
+    if registry is not None:
+        tool_count = len(registry.list_enabled())
+        mode_str = "agent 🤖" if agent_mode_on else "normal 💬"
+        agent_str = f"\n🤖 Mode: `{mode_str}` | Tools enabled: `{tool_count}`"
+
     text = (
         f"*TelePort2PI Status*\n\n"
         f"{status_line}\n"
         f"🧠 Current model: `{current_model}`\n"
         f"📦 Models installed: `{model_count}`\n"
         f"💬 Messages in session: `{history_len}`"
+        f"{agent_str}"
     )
     await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
+
 
 
 # ======================================================================

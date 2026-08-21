@@ -39,6 +39,7 @@ class OllamaClient:
         messages: list[dict],
         model: Optional[str] = None,
         stream: bool = False,
+        tools: Optional[list[dict]] = None,
     ) -> str:
         """
         Send a conversation (list of messages) to Ollama and get a response.
@@ -47,6 +48,9 @@ class OllamaClient:
             messages: List of {"role": "user"|"assistant"|"system", "content": "..."}
             model:    Model name override (uses default_model if None)
             stream:   If True, streams tokens as they arrive (returns full text at end)
+            tools:    Optional list of tool schemas in Ollama format. When provided,
+                      the model may return tool calls. Use chat_with_tools() to get
+                      both content and tool_calls in that case.
 
         Returns:
             The AI response as a plain string.
@@ -58,6 +62,8 @@ class OllamaClient:
             "messages": messages,
             "stream": stream,
         }
+        if tools:
+            payload["tools"] = tools
 
         logger.debug("Ollama chat | model=%s | messages=%d", model, len(messages))
 
@@ -73,6 +79,78 @@ class OllamaClient:
             )
         except requests.exceptions.Timeout:
             raise OllamaTimeoutError("Ollama request timed out. The model may be loading.")
+
+    def chat_with_tools(
+        self,
+        messages: list[dict],
+        model: Optional[str] = None,
+        tools: Optional[list[dict]] = None,
+    ) -> tuple[str, list[dict]]:
+        """
+        Send a conversation with tool schemas and return both content and tool calls.
+
+        Args:
+            messages: Conversation history
+            model:    Model name override
+            tools:    Tool schemas in Ollama format
+
+        Returns:
+            Tuple of (content: str, tool_calls: list[dict])
+            tool_calls is an empty list if the model chose not to call a tool.
+
+        Raises:
+            OllamaConnectionError, OllamaTimeoutError, OllamaToolError
+        """
+        model = model or self.default_model
+        url = f"{self.base_url}/api/chat"
+        payload = {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+        }
+        if tools:
+            payload["tools"] = tools
+
+        logger.debug(
+            "Ollama chat_with_tools | model=%s | messages=%d | tools=%d",
+            model, len(messages), len(tools) if tools else 0,
+        )
+
+        try:
+            resp = self._session.post(url, json=payload, timeout=self._request_timeout)
+            resp.raise_for_status()
+        except requests.exceptions.ConnectionError:
+            raise OllamaConnectionError(
+                f"Cannot connect to Ollama at {self.base_url}. "
+                "Is Ollama running? Try: ollama serve"
+            )
+        except requests.exceptions.Timeout:
+            raise OllamaTimeoutError("Ollama request timed out. The model may be loading.")
+        except requests.exceptions.HTTPError as e:
+            raise OllamaToolError(f"Ollama returned an error: {e}")
+
+        try:
+            data = resp.json()
+        except json.JSONDecodeError as e:
+            raise OllamaToolError(f"Invalid JSON from Ollama: {e}")
+
+        message = data.get("message", {})
+        content = message.get("content", "") or ""
+        content = content.strip()
+
+        # Ollama returns tool_calls as a list of dicts inside the message object
+        raw_tool_calls = message.get("tool_calls") or []
+        tool_calls: list[dict] = []
+        for tc in raw_tool_calls:
+            # Normalize to a consistent internal format:
+            # { "name": str, "arguments": dict }
+            func = tc.get("function", tc)  # some versions nest under "function"
+            tool_calls.append({
+                "name": func.get("name", ""),
+                "arguments": func.get("arguments", {}),
+            })
+
+        return content, tool_calls
 
     def generate(
         self,
@@ -189,3 +267,7 @@ class OllamaConnectionError(OllamaError):
 
 class OllamaTimeoutError(OllamaError):
     """Raised when Ollama takes too long to respond."""
+
+
+class OllamaToolError(OllamaError):
+    """Raised when tool calling fails or returns an unexpected response."""
