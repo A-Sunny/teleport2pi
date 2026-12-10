@@ -25,10 +25,10 @@ OLLAMA_BASE_URL = "http://localhost:11434"
 DEFAULT_MODEL = "openbmb/minicpm5:q4_K_M"
 
 # Context window size (tokens).
-# Raspberry Pi 5 8GB:  use 128000  (128k — MiniCPM5 full context)
-# Raspberry Pi 5 4GB:  use 64000   (64k — safer with lower VRAM)
+# Raspberry Pi 5 8GB:  use 131072  (128k — MiniCPM5 full context)
+# Raspberry Pi 5 4GB:  use 65536   (64k — safer with lower VRAM)
 # Adjust down if you see out-of-memory errors.
-OLLAMA_CONTEXT_SIZE = 128000
+OLLAMA_CONTEXT_SIZE = 131072
 
 # How long to wait for Ollama to respond (in seconds).
 # Set high — deep reasoning and long tool call chains need time.

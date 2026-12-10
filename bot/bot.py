@@ -460,6 +460,7 @@ def main() -> None:
         base_url=config.OLLAMA_BASE_URL,
         default_model=config.DEFAULT_MODEL,
         request_timeout=config.OLLAMA_REQUEST_TIMEOUT_SECONDS,
+        context_size=getattr(config, "OLLAMA_CONTEXT_SIZE", None),
     )
     if not ollama.is_available():
         logger.warning(

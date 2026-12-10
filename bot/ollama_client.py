@@ -22,13 +22,23 @@ class OllamaClient:
         base_url: str,
         default_model: str,
         request_timeout: int = 300,
+        context_size: Optional[int] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.default_model = default_model
-        # Requests timeout can be either a single value (connect+read)
-        # or a tuple (connect, read). We keep connect short and allow a longer read.
+        # Requests timeout: keep connect short, allow long read for inference.
         self._request_timeout = (10, request_timeout)
+        # num_ctx passed in every /api/chat and /api/generate payload when set.
+        self._context_size = context_size
         self._session = requests.Session()
+
+    def _options(self) -> dict:
+        """Build the Ollama 'options' dict from config. Empty dict if no overrides."""
+        opts: dict = {}
+        if self._context_size:
+            opts["num_ctx"] = self._context_size
+        return opts
+
 
     # ------------------------------------------------------------------
     # Public Methods
@@ -64,6 +74,9 @@ class OllamaClient:
         }
         if tools:
             payload["tools"] = tools
+        opts = self._options()
+        if opts:
+            payload["options"] = opts
 
         logger.debug("Ollama chat | model=%s | messages=%d", model, len(messages))
 
@@ -110,6 +123,9 @@ class OllamaClient:
         }
         if tools:
             payload["tools"] = tools
+        opts = self._options()
+        if opts:
+            payload["options"] = opts
 
         logger.debug(
             "Ollama chat_with_tools | model=%s | messages=%d | tools=%d",
@@ -178,6 +194,9 @@ class OllamaClient:
         }
         if system:
             payload["system"] = system
+        opts = self._options()
+        if opts:
+            payload["options"] = opts
 
         logger.debug("Ollama generate | model=%s", model)
 
