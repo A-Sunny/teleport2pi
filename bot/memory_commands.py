@@ -3,6 +3,7 @@ TelePort2PI — Memory Commands
 Handlers for /memory, /remember, /forget, /clear_memory
 """
 
+import asyncio
 import logging
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -22,7 +23,7 @@ async def cmd_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     user_id = update.effective_user.id
-    memories = memory.list_memories(user_id)
+    memories = await asyncio.to_thread(memory.list_memories, user_id)
 
     if not memories:
         await update.message.reply_text(
@@ -56,7 +57,7 @@ async def cmd_remember(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     user_id = update.effective_user.id
     text = " ".join(context.args).strip()
 
-    saved = memory.add_memory(user_id, text)
+    saved = await asyncio.to_thread(memory.add_memory, user_id, text)
     if saved:
         await update.message.reply_text(f"✅ Remembered: _{text}_", parse_mode=ParseMode.MARKDOWN)
     else:
@@ -82,7 +83,7 @@ async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     user_id = update.effective_user.id
     fragment = " ".join(context.args).strip()
 
-    deleted = memory.delete_memory(user_id, fragment)
+    deleted = await asyncio.to_thread(memory.delete_memory, user_id, fragment)
     if deleted:
         await update.message.reply_text(
             f"🗑️ Deleted memories matching: _{fragment}_",
@@ -104,7 +105,7 @@ async def cmd_clear_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     user_id = update.effective_user.id
-    count = memory.clear_memories(user_id)
+    count = await asyncio.to_thread(memory.clear_memories, user_id)
 
     if count == 0:
         await update.message.reply_text("🧠 No memories to clear.")

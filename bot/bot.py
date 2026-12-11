@@ -20,6 +20,7 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    PicklePersistence,
     filters,
 )
 
@@ -27,6 +28,14 @@ from telegram.ext import (
 sys.path.insert(0, os.path.dirname(__file__))
 # Add project root so config/ is importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from config import load_config
+
+try:
+    config = load_config()
+except FileNotFoundError as e:
+    print(f"ERROR: {e}")
+    sys.exit(1)
 
 from ollama_client import OllamaClient, OllamaConnectionError, OllamaTimeoutError
 from memory import MemoryManager
@@ -52,33 +61,22 @@ from memory_commands import (
 )
 
 # ------------------------------------------------------------------
-# Load Config
+# Logging Setup (rotating file — an SD card fills up otherwise)
 # ------------------------------------------------------------------
-import importlib.util as _ilu
+import logging.handlers
 
-_config_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "config", "config.py"))
-if not os.path.exists(_config_path):
-    print(
-        "ERROR: config/config.py not found.\n"
-        "Copy config/config.example.py to config/config.py and fill in your values."
-    )
-    sys.exit(1)
+_log_dir = os.path.dirname(os.path.abspath(config.LOG_FILE))
+os.makedirs(_log_dir, exist_ok=True)
 
-_spec = _ilu.spec_from_file_location("config", _config_path)
-config = _ilu.module_from_spec(_spec)
-_spec.loader.exec_module(config)
-
-# ------------------------------------------------------------------
-# Logging Setup
-# ------------------------------------------------------------------
-os.makedirs(os.path.dirname(config.LOG_FILE), exist_ok=True)
-
+_file_handler = logging.handlers.RotatingFileHandler(
+    config.LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+)
 logging.basicConfig(
     level=getattr(logging, config.LOG_LEVEL, logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     handlers=[
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler(config.LOG_FILE),
+        _file_handler,
     ],
 )
 logger = logging.getLogger(__name__)
@@ -103,11 +101,31 @@ def _is_rate_limited(user_id: int) -> bool:
 # ------------------------------------------------------------------
 # Auth Guard
 # ------------------------------------------------------------------
+from auth import is_authorized
+
+
 def _is_authorized(user_id: int) -> bool:
     # Fail closed: an empty/missing whitelist authorizes nobody.
-    from auth import is_authorized
+    return is_authorized(user_id, config.ALLOWED_USER_IDS)
 
-    return is_authorized(user_id, getattr(config, "ALLOWED_USER_IDS", []))
+
+def _maybe_expire_session(context) -> None:
+    """Reset a session idle longer than SESSION_TIMEOUT_SECONDS (0 = never).
+
+    History/model/agent-mode reset to defaults — the same effect as the
+    user sending /reset and starting fresh. Persisted user_data makes this
+    survive restarts too (a bot restarted after a long idle starts clean).
+    """
+    timeout = config.SESSION_TIMEOUT_SECONDS
+    if not timeout or timeout <= 0:
+        return
+    last = context.user_data.get("last_active")
+    if last is None:
+        return
+    if time.time() - float(last) > timeout:
+        for key in ("history", "model", "agent_mode", "active_skills"):
+            context.user_data.pop(key, None)
+        context.user_data["last_active"] = time.time()
 
 
 # ------------------------------------------------------------------
@@ -134,7 +152,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     logger.info("Message from user %d: %s", user_id, user_text[:80])
 
-    # Initialize user session
+    # Initialize user session (with idle expiry — a stale session resets)
+    _maybe_expire_session(context)
     if "history" not in context.user_data:
         context.user_data["history"] = []
     if "model" not in context.user_data:
@@ -142,17 +161,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if "agent_mode" not in context.user_data:
         # Agent mode is ON by default for every session when enabled in
         # config — no need to send /agent first. (/normal opts out.)
-        context.user_data["agent_mode"] = bool(getattr(config, "AGENT_ENABLED", False))
+        context.user_data["agent_mode"] = bool(config.AGENT_ENABLED)
+    context.user_data["last_active"] = time.time()
 
     model = context.user_data["model"]
     history: list[dict] = context.user_data["history"]
 
     # ── Memory: detect explicit save intent ──────────────────
+    # (sync disk/HTTP work offloaded so the event loop never blocks)
     memory: MemoryManager = context.bot_data.get("memory")
     if memory:
         memory_text = memory.detect_memory_intent(user_text)
         if memory_text:
-            saved = memory.add_memory(user_id, memory_text)
+            saved = await asyncio.to_thread(memory.add_memory, user_id, memory_text)
             if saved:
                 await update.message.reply_text(
                     f"✅ Got it, I'll remember that: _{memory_text}_",
@@ -165,7 +186,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     # ── Memory: retrieve relevant context ────────────────────
     memory_context = ""
     if memory:
-        memory_context = memory.build_memory_context(user_id, user_text)
+        memory_context = await asyncio.to_thread(
+            memory.build_memory_context, user_id, user_text
+        )
 
     # Build messages list
     messages = []
@@ -182,16 +205,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     ollama: OllamaClient = context.bot_data["ollama"]
 
     # ── Agent mode ──────────────────────────────────────────
-    agent_enabled = getattr(config, "AGENT_ENABLED", False)
+    agent_enabled = config.AGENT_ENABLED
     agent_mode_on = context.user_data.get("agent_mode", False)
 
     if agent_enabled and agent_mode_on:
         await _handle_agent_message(update, context, messages, model, user_id, history)
         return
 
-    # ── Normal chat (existing path — unchanged) ───────────────
+    # ── Normal chat (sync Ollama call offloaded to a thread) ──
     try:
-        response = ollama.chat(messages=messages, model=model)
+        response = await asyncio.to_thread(ollama.chat, messages=messages, model=model)
     except OllamaConnectionError as e:
         await update.message.reply_text(
             f"❌ *Ollama not reachable.*\n\n{e}\n\nCheck that Ollama is running on your Pi.",
@@ -376,7 +399,7 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 def main() -> None:
     logger.info("Starting TelePort2PI...")
 
-    if not getattr(config, "ALLOWED_USER_IDS", []):
+    if not config.ALLOWED_USER_IDS:
         logger.warning(
             "⚠️  ALLOWED_USER_IDS is empty in config/config.py — "
             "nobody is authorized and the bot will refuse all requests. "
@@ -387,7 +410,7 @@ def main() -> None:
         base_url=config.OLLAMA_BASE_URL,
         default_model=config.DEFAULT_MODEL,
         request_timeout=config.OLLAMA_REQUEST_TIMEOUT_SECONDS,
-        context_size=getattr(config, "OLLAMA_CONTEXT_SIZE", None),
+        context_size=config.OLLAMA_CONTEXT_SIZE,
     )
     if not ollama.is_available():
         logger.warning(
@@ -404,17 +427,29 @@ def main() -> None:
     )
     logger.info("🧠 Memory system initialized at %s", os.path.abspath(memory_path))
 
-    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
+    # Persist per-user state (history/model/agent-mode) across restarts.
+    _project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    _persistence_path = os.path.join(_project_root, "data", "bot_state.pkl")
+    os.makedirs(os.path.dirname(_persistence_path), exist_ok=True)
+    persistence = PicklePersistence(filepath=_persistence_path)
+
+    app = (
+        Application.builder()
+        .token(config.TELEGRAM_BOT_TOKEN)
+        .persistence(persistence)
+        .build()
+    )
 
     # Shared objects
-    app.bot_data["allowed_user_ids"] = list(getattr(config, "ALLOWED_USER_IDS", []) or [])
+    app.bot_data["allowed_user_ids"] = list(config.ALLOWED_USER_IDS or [])
     app.bot_data["ollama"] = ollama
     app.bot_data["memory"] = memory
     app.bot_data["default_model"] = config.DEFAULT_MODEL
     app.bot_data["system_prompt"] = config.SYSTEM_PROMPT
+    app.bot_data["config"] = config
 
     # ── Agent setup (only if AGENT_ENABLED = True) ──────────
-    agent_enabled = getattr(config, "AGENT_ENABLED", False)
+    agent_enabled = config.AGENT_ENABLED
     app.bot_data["agent_enabled"] = bool(agent_enabled)
     if agent_enabled:
         _setup_agent(app, ollama, config)
@@ -471,7 +506,7 @@ def _setup_agent(app, ollama, config) -> None:
 
     # Workspace = write sandbox. Reads are unrestricted; writes/edits are
     # confined here. Default: ~/Documents/Teleport2PI (created if missing).
-    workspace_raw = getattr(config, "WORKSPACE_DIR", "")
+    workspace_raw = config.WORKSPACE_DIR or ""
     if workspace_raw:
         workspace_dir = _os.path.abspath(workspace_raw)
     else:
@@ -482,16 +517,16 @@ def _setup_agent(app, ollama, config) -> None:
         workspace_dir,
     )
 
-    # Config values with safe defaults
-    max_iterations = getattr(config, "MAX_TOOL_ITERATIONS", 10)
-    tool_timeout = getattr(config, "TOOL_TIMEOUT", 30)
-    max_tool_output = getattr(config, "MAX_TOOL_OUTPUT", 20000)
-    confirm_timeout = getattr(config, "CONFIRMATION_TIMEOUT_SECONDS", 60)
-    shell_enabled = getattr(config, "SHELL_TOOL_ENABLED", False)
-    python_enabled = getattr(config, "PYTHON_TOOL_ENABLED", False)
-    git_enabled = getattr(config, "GIT_TOOLS_ENABLED", True)
-    web_enabled = getattr(config, "WEB_SEARCH_ENABLED", False)
-    skills_dir_raw = getattr(config, "SKILLS_DIR", "skills")
+    # Config values (typed TelePortConfig with safe defaults)
+    max_iterations = config.MAX_TOOL_ITERATIONS
+    tool_timeout = config.TOOL_TIMEOUT
+    max_tool_output = config.MAX_TOOL_OUTPUT
+    confirm_timeout = config.CONFIRMATION_TIMEOUT_SECONDS
+    shell_enabled = config.SHELL_TOOL_ENABLED
+    python_enabled = config.PYTHON_TOOL_ENABLED
+    git_enabled = config.GIT_TOOLS_ENABLED
+    web_enabled = config.WEB_SEARCH_ENABLED
+    skills_dir_raw = config.SKILLS_DIR
 
     from tools.registry import ToolRegistry
     from tools.filesystem import register_filesystem_tools

@@ -3,6 +3,7 @@ TelePort2PI — Command Handlers
 All Telegram bot /command handlers live here.
 """
 
+import asyncio
 import logging
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -34,17 +35,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 @authorized_only
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /help — list all commands."""
-    # Detect agent enabled status
-    _agent_enabled = False
-    try:
-        import importlib.util as _ilu, os as _os
-        _cfg_path = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "config", "config.py"))
-        _spec = _ilu.spec_from_file_location("config", _cfg_path)
-        _cfg = _ilu.module_from_spec(_spec)
-        _spec.loader.exec_module(_cfg)
-        _agent_enabled = getattr(_cfg, "AGENT_ENABLED", False)
-    except Exception:
-        pass
+    _agent_enabled = bool(context.bot_data.get("agent_enabled", False))
 
     text = (
         "🤖 *TelePort2PI — Command Reference*\n\n"
@@ -106,9 +97,9 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     ollama: OllamaClient = context.bot_data["ollama"]
     current_model = context.user_data.get("model", context.bot_data["default_model"])
 
-    if ollama.is_available():
+    if await asyncio.to_thread(ollama.is_available):
         try:
-            available = ollama.list_models()
+            available = await asyncio.to_thread(ollama.list_models)
             model_count = len(available)
             status_line = "✅ Ollama is running"
         except Exception:
@@ -164,7 +155,7 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     current = context.user_data.get("model", context.bot_data["default_model"])
 
     try:
-        models = ollama.list_models()
+        models = await asyncio.to_thread(ollama.list_models)
     except OllamaConnectionError as e:
         await update.message.reply_text(f"❌ {e}")
         return
@@ -208,7 +199,7 @@ async def cmd_setmodel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     ollama: OllamaClient = context.bot_data["ollama"]
 
     try:
-        exists = ollama.model_exists(model_name)
+        exists = await asyncio.to_thread(ollama.model_exists, model_name)
     except OllamaConnectionError as e:
         await update.message.reply_text(f"❌ {e}")
         return
@@ -223,7 +214,7 @@ async def cmd_setmodel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     # Unload everything loaded so the new model gets a clean slate (and the
     # RAM back on the Pi). Best-effort: never block the switch on this.
-    unloaded = ollama.unload_all_models()
+    unloaded = await asyncio.to_thread(ollama.unload_all_models)
 
     context.user_data["model"] = model_name
     # Clear history when switching models
@@ -327,7 +318,9 @@ async def _run_single_prompt(
     await update.message.chat.send_action("typing")
 
     try:
-        response = ollama.generate(prompt=prompt, model=model, system=system_prompt)
+        response = await asyncio.to_thread(
+            ollama.generate, prompt=prompt, model=model, system=system_prompt
+        )
         # Telegram message limit is 4096 chars; split if needed
         for chunk in _split_message(response):
             await update.message.reply_text(chunk)
@@ -341,11 +334,32 @@ async def _run_single_prompt(
 
 
 def _split_message(text: str, max_length: int = 4000) -> list[str]:
-    """Split a long message into chunks that fit Telegram's limit."""
+    """Split a long message into chunks ≤ max_length, preferring clean breaks.
+
+    Tries paragraph boundaries first, then line boundaries, then a hard cut
+    as a last resort — so code blocks and markdown survive better than a
+    blind slice. (Telegram hard limit is 4096; default keeps margin.)
+    """
     if len(text) <= max_length:
         return [text]
-    chunks = []
-    while text:
-        chunks.append(text[:max_length])
-        text = text[max_length:]
-    return chunks
+
+    chunks: list[str] = []
+    rest = text
+    while len(rest) > max_length:
+        window = rest[:max_length]
+        # Prefer the last paragraph break, then last full line, then space.
+        cut = window.rfind("\n\n")
+        if cut < max_length // 2:
+            cut = window.rfind("\n")
+        if cut < max_length // 4:
+            cut = window.rfind(" ")
+        if cut <= 0:
+            cut = max_length  # single huge token/line — hard cut
+            chunks.append(rest[:cut])
+            rest = rest[cut:]
+        else:
+            chunks.append(rest[:cut].rstrip())
+            rest = rest[cut:].lstrip("\n")
+    if rest:
+        chunks.append(rest)
+    return [c for c in chunks if c] or [text[:max_length]]

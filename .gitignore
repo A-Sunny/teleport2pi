@@ -209,6 +209,10 @@ __marimo__/
 # TelePort2PI local state
 config/config.py
 data/memory.json
+data/memory.json.migrated
+data/memory.db
+data/memory.db-*
+data/bot_state.pkl
 logs/
 *.log
 start.sh
