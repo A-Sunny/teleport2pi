@@ -7,8 +7,9 @@ fetch_url refuses loopback, private, link-local and reserved IPs
 (SSRF protection): the agent must never reach Ollama, the router, or
 other LAN services. Redirects are followed manually and re-validated.
 
-fetch_url uses Python's standard urllib (no extra dependency).
-web_search requires a configured provider (currently DuckDuckGo HTML scrape fallback).
+web_search uses the maintained `ddgs` metasearch library (Bing/Brave/
+DuckDuckGo/Google), falling back to a direct DuckDuckGo HTML scrape if
+ddgs is unavailable or errors. No API key required.
 """
 
 from __future__ import annotations
@@ -142,6 +143,71 @@ def _fetch_public(url: str, timeout: int, max_bytes: int):
     raise ValueError("Too many redirects")
 
 
+def _search_via_ddgs(query: str, max_results: int, timeout: int) -> Optional[list[dict]]:
+    """Search via the maintained `ddgs` metasearch library.
+
+    Returns a list of {title, url, snippet}, [] for a genuine no-hit, or
+    None when ddgs is unavailable/errors (caller falls back to the HTML
+    scrape). ddgs aggregates Bing/Brave/DuckDuckGo/Google/... and handles
+    the bot-wall/evasion dance upstream — far more reliable than scraping.
+    """
+    try:
+        from ddgs import DDGS
+    except ImportError:
+        logger.debug("ddgs not installed — falling back to DuckDuckGo HTML scrape")
+        return None
+    try:
+        raw_results = DDGS(timeout=timeout).text(
+            query, max_results=max_results, backend="auto"
+        )
+    except TypeError:
+        # Older/newer ddgs signatures vary; retry with the minimal form.
+        try:
+            raw_results = DDGS(timeout=timeout).text(query, max_results=max_results)
+        except Exception as e:
+            logger.warning("ddgs search failed (%s) — falling back to HTML scrape", e)
+            return None
+    except Exception as e:
+        logger.warning("ddgs search failed (%s) — falling back to HTML scrape", e)
+        return None
+
+    results = []
+    for r in raw_results or []:
+        if not isinstance(r, dict):
+            continue
+        url = r.get("href") or r.get("url") or ""
+        if not url:
+            continue
+        results.append({
+            "title": _strip_html(str(r.get("title", ""))).strip() or url,
+            "url": url,
+            "snippet": _strip_html(str(r.get("body") or r.get("snippet") or "")).strip(),
+        })
+    return results[:max_results]
+
+
+def _search_via_ddg_html(query: str, max_results: int, timeout: int) -> list[dict]:
+    """Last-resort direct DuckDuckGo HTML scrape (legacy path).
+
+    DDG increasingly serves an anomaly/bot wall to scrapers, so this may
+    return [] — callers treat that as "no results", same as before.
+    """
+    encoded = urllib.parse.urlencode({"q": query, "ia": "web"})
+    url = f"https://html.duckduckgo.com/html/?{encoded}"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": _USER_AGENT, "Accept": "text/html"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (fixed DDG host)
+            raw = resp.read(200_000)
+            text = raw.decode("utf-8", errors="replace")
+    except Exception as e:
+        logger.warning("DuckDuckGo HTML scrape fallback failed: %s", e)
+        return []
+    return _parse_ddg_results(text, max_results)
+
+
 def make_web_tools(max_output: int = 10000, timeout: int = 15) -> dict:
     """Return web tool handlers."""
 
@@ -177,37 +243,14 @@ def make_web_tools(max_output: int = 10000, timeout: int = 15) -> dict:
 
     def web_search(query: str, max_results: int = 5) -> dict:
         """
-        Search the web for a query using DuckDuckGo HTML interface.
-        No API key required. Results may be limited compared to a full API.
+        Search the web via the `ddgs` metasearch library (Bing/Brave/
+        DuckDuckGo/Google, maintained upstream). Falls back to a direct
+        DuckDuckGo HTML scrape if ddgs is missing or errors. No API key.
         """
         max_results = min(max_results, 10)
-        encoded = urllib.parse.urlencode({"q": query, "ia": "web"})
-        url = f"https://html.duckduckgo.com/html/?{encoded}"
-
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": _USER_AGENT,
-                "Accept": "text/html",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read(200_000)
-                text = raw.decode("utf-8", errors="replace")
-        except urllib.error.URLError as e:
-            return {
-                "success": False,
-                "error": (
-                    f"Web search failed: {e.reason}. "
-                    "Check network connectivity or disable web search."
-                ),
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Web search error: {e}"}
-
-        # Extract result snippets from DuckDuckGo HTML
-        results = _parse_ddg_results(text, max_results)
+        results = _search_via_ddgs(query, max_results, timeout)
+        if results is None:
+            results = _search_via_ddg_html(query, max_results, timeout)
         if not results:
             return {
                 "success": True,
@@ -235,7 +278,7 @@ def register_web_tools(registry, max_output: int = 10000, timeout: int = 15) -> 
     registry.register(Tool(
         name="web_search",
         description=(
-            "Search the web for a query using DuckDuckGo. "
+            "Search the web for a query (metasearch across Bing/Brave/DuckDuckGo/Google). "
             "Returns titles, URLs, and snippets. "
             "Use this when you need current information not in the workspace."
         ),

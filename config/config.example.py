@@ -119,8 +119,7 @@ PYTHON_TOOL_ENABLED = False
 # Only available if the workspace is a git repository.
 GIT_TOOLS_ENABLED = True
 
-# Web search and URL fetch tools.
-# Uses DuckDuckGo HTML (no API key required). No extra dependencies.
+# Web search and URL fetch tools (ddgs metasearch, no API key required).
 # Fetched URLs are restricted to public IPs (SSRF protection).
 WEB_SEARCH_ENABLED = False
 

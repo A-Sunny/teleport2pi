@@ -189,7 +189,12 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 @authorized_only
 async def cmd_setmodel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /setmodel <name> — switch the user's active model."""
+    """Handle /setmodel <name> — switch the user's active model.
+
+    Semantics: unload every model currently loaded in Ollama, remember the
+    new choice for this user, and clear history. The new model is *not*
+    loaded here — Ollama loads it lazily on the next chat request.
+    """
     if not context.args:
         await update.message.reply_text(
             "Usage: `/setmodel <model_name>`\n\nExample: `/setmodel qwen2.5:1.5b`",
@@ -214,17 +219,24 @@ async def cmd_setmodel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
         return
 
+    # Unload everything loaded so the new model gets a clean slate (and the
+    # RAM back on the Pi). Best-effort: never block the switch on this.
+    unloaded = ollama.unload_all_models()
+
     context.user_data["model"] = model_name
     # Clear history when switching models
     context.user_data["history"] = []
-    await update.message.reply_text(
-        f"✅ Switched to `{model_name}`.\nConversation history cleared.",
-        parse_mode=ParseMode.MARKDOWN,
-    )
+
+    text = f"✅ Switched to `{model_name}`.\nConversation history cleared."
+    if unloaded:
+        text += f"\n🧹 Unloaded: {', '.join(f'`{m}`' for m in unloaded)}"
+    text += "\n_New model will load on your next message._"
+    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
     logger.info(
-        "User %d switched to model %s",
+        "User %d switched to model %s (unloaded: %s)",
         update.effective_user.id,
         model_name,
+        ", ".join(unloaded) or "none",
     )
 
 

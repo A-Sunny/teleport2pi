@@ -242,6 +242,58 @@ class OllamaClient:
         except OllamaConnectionError:
             return False
 
+    def list_running_models(self) -> list[dict]:
+        """Return models currently loaded in memory (GET /api/ps).
+
+        Each entry has at least ``name`` and ``size`` (bytes in RAM).
+        Raises OllamaConnectionError if Ollama is unreachable.
+        """
+        url = f"{self.base_url}/api/ps"
+        try:
+            resp = self._session.get(url, timeout=10)
+            resp.raise_for_status()
+            return resp.json().get("models", []) or []
+        except requests.exceptions.ConnectionError:
+            raise OllamaConnectionError(
+                f"Cannot connect to Ollama at {self.base_url}."
+            )
+
+    def running_model_names(self) -> list[str]:
+        """Names of models currently loaded in memory (best-effort)."""
+        try:
+            return [m.get("name", "") for m in self.list_running_models() if m.get("name")]
+        except OllamaConnectionError:
+            return []
+
+    def unload_model(self, model_name: str) -> bool:
+        """Unload one model from memory (POST /api/generate, keep_alive=0).
+
+        Returns True if Ollama acknowledged the unload. Best-effort:
+        connection errors return False instead of raising.
+        """
+        url = f"{self.base_url}/api/generate"
+        payload = {"model": model_name, "keep_alive": 0, "stream": False}
+        try:
+            resp = self._session.post(url, json=payload, timeout=30)
+            resp.raise_for_status()
+            return True
+        except Exception as e:
+            logger.warning("Failed to unload model %s: %s", model_name, e)
+            return False
+
+    def unload_all_models(self) -> list[str]:
+        """Unload every model currently loaded in memory.
+
+        Returns the names that were unloaded. Loading the replacement
+        model stays lazy — Ollama loads it on the next chat request.
+        """
+        names = self.running_model_names()
+        unloaded = []
+        for name in names:
+            if self.unload_model(name):
+                unloaded.append(name)
+        return unloaded
+
     # ------------------------------------------------------------------
     # Private Helpers
     # ------------------------------------------------------------------

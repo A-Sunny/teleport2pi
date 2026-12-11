@@ -1,0 +1,3 @@
+- Prefers model switches to unload all currently running models and lazily load the new model on the next message, with nothing loaded eagerly at switch time (/setmodel semantics). Confidence: 0.95
+- Wants device status accessible showing comprehensive host stats such as CPU and RAM. Confidence: 0.9
+- For the open-source TelePort2PI bot published on GitHub, wants the assistant-created `tests/` folder kept local-only and gitignored, not tracked/committed as part of the shipped software. Confidence: 0.9

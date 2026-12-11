@@ -214,3 +214,8 @@ logs/
 start.sh
 update.log
 .DS_Store
+
+# Local-only test suite — not part of the published bot
+tests/
+htmlcov/
+.coverage*

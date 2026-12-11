@@ -489,6 +489,7 @@ def _setup_agent(app, ollama, config) -> None:
     from tools.python_tool import register_python_tool
     from tools.git_tool import register_git_tools
     from tools.web_tool import register_web_tools
+    from tools.device_tool import register_device_tools
     from agent import Agent
     from skills import SkillManager
 
@@ -497,6 +498,10 @@ def _setup_agent(app, ollama, config) -> None:
     # Always register filesystem tools
     register_filesystem_tools(registry, workspace_dir=workspace_dir, max_output=max_tool_output)
     logger.info("✅ Filesystem tools registered")
+
+    # Device status is read-only — always available in agent mode
+    register_device_tools(registry)
+    logger.info("✅ Device status tool registered")
 
     if shell_enabled:
         register_shell_tool(registry, workspace_dir=workspace_dir, timeout=tool_timeout, max_output=max_tool_output)
