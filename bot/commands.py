@@ -10,6 +10,7 @@ from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
 
 import state
+from markdown import send_model_text
 from ollama_client import OllamaClient, OllamaConnectionError, OllamaTimeoutError
 from auth import authorized_only
 
@@ -322,7 +323,7 @@ async def _run_single_prompt(
         )
         # Telegram message limit is 4096 chars; split if needed
         for chunk in _split_message(response):
-            await update.message.reply_text(chunk)
+            await send_model_text(update.message, chunk)
     except OllamaConnectionError as e:
         await update.message.reply_text(f"❌ Connection error: {e}")
     except OllamaTimeoutError as e:

@@ -37,6 +37,7 @@ except FileNotFoundError as e:
     print(f"ERROR: {e}")
     sys.exit(1)
 
+from markdown import send_model_text
 from ollama_client import OllamaClient, OllamaConnectionError, OllamaTimeoutError
 from memory import MemoryManager
 from commands import (
@@ -243,7 +244,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         context.user_data["history"] = history[-max_messages:]
 
     for chunk in _split_message(response):
-        await update.message.reply_text(chunk)
+        await send_model_text(update.message, chunk)
 
     logger.info(
         "Responded to user %d (model=%s, history=%d msgs)",
@@ -362,7 +363,7 @@ async def _handle_agent_message(
         response_text = f"{response_text}\n\n{tool_summary}" if response_text else tool_summary
 
     for chunk in _split_message(response_text):
-        await update.message.reply_text(chunk)
+        await send_model_text(update.message, chunk)
 
     logger.info(
         "Agent responded | user=%d | model=%s | iterations=%d | tools=%d | duration=%.1fs",
