@@ -194,26 +194,22 @@ else
 fi
 
 source "$VENV_DIR/bin/activate"
-# Pinned pip upgrade (never float on "latest" inside an installer):
-# the lockfile hashes below assume this pip's resolver behavior.
-pip install --quiet "pip==25.3" || error "Failed to pin pip"
-success "pip pinned (25.3)"
+# Keep pip current for a reliable resolver. A failure here is not
+# fatal (the bundled pip still works) — warn and continue.
+if pip install --quiet --upgrade pip; then
+    success "pip is up to date"
+else
+    warn "pip upgrade failed — continuing with the bundled pip"
+fi
 
 # ── Step 4: Install dependencies ──────────────────────────────
 header "Step 4/6 — Installing dependencies"
 
-# Install from the hash-pinned lockfile when present so every install
-# gets bit-identical, tamper-evident packages; fall back to the loose
-# constraints only if the lockfile is missing (older checkout).
-if [ -f "$INSTALL_DIR/requirements.lock" ]; then
-    pip install --require-hashes -r requirements.lock --quiet \
-        || error "Failed to install requirements.lock (see pip output above)"
-    success "All dependencies installed (hash-verified from requirements.lock)"
-else
-    warn "requirements.lock not found — installing requirements.txt (unpinned)"
-    pip install -r requirements.txt --quiet || error "Failed to install requirements"
-    success "All dependencies installed"
-fi
+# Bounded ranges from requirements.txt: pip resolves versions/wheels
+# appropriate to this Python/platform. (No lockfile on purpose — see
+# the header of requirements.txt.)
+pip install -r requirements.txt --quiet || error "Failed to install requirements"
+success "All dependencies installed"
 
 # ── Step 5: Configuration ─────────────────────────────────────
 header "Step 5/6 — Configuration"

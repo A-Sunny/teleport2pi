@@ -67,9 +67,7 @@ rollback() {
     if [ -f "$INSTALL_DIR/.venv/bin/activate" ]; then
         # shellcheck disable=SC1091
         source "$INSTALL_DIR/.venv/bin/activate"
-        if [ -f "$INSTALL_DIR/requirements.lock" ]; then
-            pip install -q --require-hashes -r "$INSTALL_DIR/requirements.lock" >/dev/null 2>&1 || true
-        elif [ -f "$INSTALL_DIR/requirements.txt" ]; then
+        if [ -f "$INSTALL_DIR/requirements.txt" ]; then
             pip install -q -r "$INSTALL_DIR/requirements.txt" >/dev/null 2>&1 || true
         fi
         deactivate 2>/dev/null || true
@@ -207,18 +205,11 @@ if [ -d "$BACKUP_DIR/skills" ]; then
 fi
 log "User data restored."
 
-# Update dependencies (hash-verified lockfile when present)
+# Update dependencies (bounded ranges; pip resolves per Python/platform)
 log "Updating Python dependencies..."
 source "$INSTALL_DIR/.venv/bin/activate"
-if [ -f "$INSTALL_DIR/requirements.lock" ]; then
-    if ! pip install --require-hashes -r "$INSTALL_DIR/requirements.lock"; then
-        error_exit "Failed to update dependencies from requirements.lock."
-    fi
-else
-    log "Warning: requirements.lock not found — installing requirements.txt (unpinned)."
-    if ! pip install -r "$INSTALL_DIR/requirements.txt"; then
-        error_exit "Failed to update dependencies."
-    fi
+if ! pip install -r "$INSTALL_DIR/requirements.txt"; then
+    error_exit "Failed to update dependencies."
 fi
 deactivate
 log "Dependencies updated."

@@ -180,7 +180,7 @@ The memory system (introduced in v1) is fully preserved. In agent mode, memory c
 | Workspace sandbox | `realpath()` + boundary check against `WORKSPACE_DIR` (writes/edits) |
 | Secret denylist | Reads/searches/writes blocked for credential paths (`.ssh`, `.gnupg`, keys/certs, `.env*`, `/etc/shadow`, cloud credential stores, bot's own config/state) — prompt-injection containment |
 | Persistence | JSON state (`bot_state.json`, `0600`, atomic writes) — never pickle; SQLite memory (WAL) |
-| Supply chain | Hash-pinned `requirements.lock` installed with `--require-hashes` |
+| Supply chain | Bounded ranges in `requirements.txt` (per-Python/platform resolution; no lockfile) |
 | Shell secrets | Sanitized env: no `TELEGRAM_BOT_TOKEN`, API keys, etc. |
 | Tool timeout | `subprocess.run(timeout=TOOL_TIMEOUT)` |
 | Output limit | All tool output truncated to `MAX_TOOL_OUTPUT` |

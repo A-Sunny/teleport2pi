@@ -1,7 +1,10 @@
 # TelePort2PI — Python Dependencies
 # Install with: pip install -r requirements.txt
-# requirements.lock (hash-pinned) is the reproducible install source;
-# this file is the human-edited constraint list it is compiled from.
+#
+# Deliberately range-based (no lockfile): users run different Python
+# versions (3.11–3.15) and platforms, and pip resolves the right wheels
+# for each. The upper bounds keep major-version breakage out while
+# still allowing compatible patch/security updates.
 
 # Telegram bot framework (22.x: current line, security fixes included)
 python-telegram-bot>=22.0,<23.0
@@ -12,6 +15,10 @@ requests>=2.32,<3.0
 # Web search metasearch (Bing/Brave/DuckDuckGo) — used by the web_search tool
 # Bounded above: an unbounded floor silently absorbs breaking API changes.
 ddgs>=9.0,<10.0
+
+# Required by anyio (via httpx / python-telegram-bot) on Python < 3.15.
+# Listed explicitly so older Pythons resolve it reliably.
+typing-extensions>=4.16.0; python_version < "3.15"
 
 # Optional: for .env file support (alternative to config.py)
 # python-dotenv>=1.0,<2.0

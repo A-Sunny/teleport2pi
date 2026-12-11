@@ -296,7 +296,7 @@ registry.register(Tool(
 - Write workspace: writes/edits are confined to `WORKSPACE_DIR` (default `~/Documents/Teleport2PI`) via `os.path.realpath()` + boundary check
 - **Secret denylist**: the agent's `read_file`/`search_files` can read almost anywhere, but credential-bearing paths are hard-blocked — SSH/GPG stores (`.ssh`, `.gnupg`), private keys & certs (`.pem`, `.key`, `id_*`), all `.env*` files, `/etc/shadow`, cloud credential stores, and TelePort2PI's own `config/config.py` + session/memory stores. The same denylist blocks writes, so the agent can never overwrite a key/env/config file either. This is the prompt-injection containment boundary: a poisoned web page or memory must not be able to exfiltrate your bot token or SSH keys.
 - Sessions persist as JSON (`data/bot_state.json`, `0600`, atomic writes) — **never pickle**, so restoring state can't execute code
-- Dependencies install from a hash-pinned lockfile (`requirements.lock`, `pip install --require-hashes`) — fresh clones get tamper-evident, reproducible packages instead of "whatever is latest today"
+- Dependencies use bounded ranges in `requirements.txt` (`>=22,<23` etc.) — pip resolves versions/wheels appropriate to your Python/platform and can pick up compatible security fixes, while major-version breakage stays out
 - Path traversal blocked via `os.path.realpath()` + workspace boundary check
 - Shell tool: sanitized environment, no secrets passed to subprocess
 - Dangerous operations require inline keyboard confirmation (bound to the requesting user, 120s expiry, full-UUID ids)
@@ -382,8 +382,7 @@ teleport2pi/
 ├── install.sh
 ├── uninstall.sh
 ├── update.sh
-├── requirements.txt         # Dependency constraints (human-edited)
-└── requirements.lock        # Hash-pinned lockfile (pip-compile, committed)
+└── requirements.txt         # Dependency constraints (bounded ranges, no lockfile)
 ```
 
 ---
