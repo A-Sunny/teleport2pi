@@ -8,11 +8,14 @@ and concurrent access is serialized by the DB instead of a fragile JSON
 rewrite. A pre-existing memory.json is migrated automatically on first use.
 
 Embeddings are cached per text (hash → vector) and batch-fetched, so
-retrieval no longer re-embeds every memory on every message.
+retrieval no longer re-embeds every memory on every message. The cache
+is bounded (LRU, EMBED_CACHE_MAX entries): every user query embedding
+would otherwise accumulate in RAM forever on a small Pi.
 """
 
 import hashlib
 import json
+from collections import OrderedDict
 import logging
 import math
 import os
@@ -36,6 +39,7 @@ MEMORY_TRIGGER_PHRASES = (
     "keep in mind ",
 )
 EMBED_MODEL = "nomic-embed-text"    # pulled separately: ollama pull nomic-embed-text
+EMBED_CACHE_MAX = 512               # LRU cap for the in-memory embedding cache
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
@@ -79,10 +83,14 @@ class MemoryManager:
         self.ollama_base_url = ollama_base_url.rstrip("/")
         os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
         self._lock = threading.RLock()
-        self._embed_cache: dict[str, list[float]] = {}
+        self._embed_cache: OrderedDict[str, list[float]] = OrderedDict()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
+            # WAL was promised in the module docstring but never set:
+            # it is what makes a power cut mid-write safe on the Pi.
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(_SCHEMA)
             self._conn.commit()
             self._migrate_json_if_present()
@@ -211,10 +219,15 @@ class MemoryManager:
         Returns True if something was deleted.
         """
         uid = str(user_id)
+        # Escape LIKE metacharacters so a fragment containing % or _
+        # matches literally instead of deleting unintended memories.
+        escaped = (
+            fragment.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
         with self._lock:
             cur = self._conn.execute(
-                "DELETE FROM memories WHERE user_id = ? AND lower(text) LIKE ?",
-                (uid, f"%{fragment.lower()}%"),
+                "DELETE FROM memories WHERE user_id = ? AND lower(text) LIKE ? ESCAPE '\\'",
+                (uid, f"%{escaped}%"),
             )
             self._conn.commit()
             return cur.rowcount > 0
@@ -304,9 +317,12 @@ class MemoryManager:
         results: list[Optional[list[float]]] = [None] * len(texts)
         miss_idx: list[int] = []
         miss_texts: list[str] = []
+        cache = self._embed_cache
         for i, text in enumerate(texts):
-            cached = self._embed_cache.get(_text_hash(text))
+            key = _text_hash(text)
+            cached = cache.get(key)
             if cached is not None:
+                cache.move_to_end(key)  # LRU touch
                 results[i] = cached
             else:
                 miss_idx.append(i)
@@ -331,7 +347,10 @@ class MemoryManager:
             for idx, emb in zip(miss_idx, embeddings):
                 if emb:
                     results[idx] = emb
-                    self._embed_cache[_text_hash(texts[idx])] = emb
+                    cache[_text_hash(texts[idx])] = emb
+            # Newest entries sit at the end; drop least-recently-used.
+            while len(cache) > EMBED_CACHE_MAX:
+                cache.popitem(last=False)
         except Exception as e:
             logger.debug("Embedding unavailable (%s) — falling back to recency", e)
         return results

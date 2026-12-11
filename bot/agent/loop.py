@@ -286,12 +286,24 @@ class AgentLoop:
                 "content": content or "",
             })
 
-            for tc in tool_calls:
+            # The iteration budget counts individual tool CALLS, not
+            # rounds — otherwise one round of N parallel calls spends
+            # the whole budget on a single "iteration". Slice an
+            # oversized batch to what is left; surplus calls are
+            # reported to the model as stopped-by-limit.
+            remaining = self._max_iterations - iterations
+            if remaining <= 0:
+                continue  # the limit check at the top of the loop exits
+            batch = list(tool_calls)[:remaining]
+            skipped = len(tool_calls) - len(batch)
+
+            for tc in batch:
                 if cancel_event and cancel_event.is_set():
                     break
 
+                iterations += 1
                 tool_name = tc.get("name", "unknown")
-                arguments = tc.get("arguments", {})
+                arguments = _normalize_tool_arguments(tc.get("arguments", {}))
 
                 await _status(f"🔧 {tool_name}({_fmt_args(arguments)})")
                 logger.info(
@@ -347,7 +359,21 @@ class AgentLoop:
                     )
                     # Continue — let the model recover
 
-            iterations += 1
+            if skipped:
+                logger.warning(
+                    "Agent tool batch truncated | executed=%d skipped=%d | user=%d",
+                    len(batch), skipped, user_id,
+                )
+                messages.append({
+                    "role": "tool",
+                    "content": json.dumps({
+                        "success": False,
+                        "error": (
+                            f"{skipped} further tool call(s) in this batch were "
+                            "not executed: the tool-call limit was reached."
+                        ),
+                    }, ensure_ascii=False),
+                })
 
 
 # ---------------------------------------------------------------------------
@@ -378,9 +404,28 @@ def _explicitly_named_tool(messages: list[dict], tool_names: list[str]) -> Optio
     return None
 
 
-def _fmt_args(args: dict, max_len: int = 60) -> str:
-    """Format arguments for a status message."""
-    if not args:
+def _normalize_tool_arguments(raw) -> dict:
+    """Coerce model-supplied tool arguments to a dict.
+
+    Some Ollama versions/models deliver arguments as a JSON string
+    instead of an object; handlers (and the status formatter) assume a
+    dict. Parse strings, and degrade anything unusable to {} so the
+    registry returns a structured error rather than crashing the loop.
+    """
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _fmt_args(args, max_len: int = 60) -> str:
+    """Format arguments for a status message (tolerates non-dict input)."""
+    if not isinstance(args, dict) or not _normalize_tool_arguments(args):
         return ""
     parts = []
     for k, v in args.items():
@@ -392,8 +437,10 @@ def _fmt_args(args: dict, max_len: int = 60) -> str:
     return result[:max_len] + ("..." if len(result) > max_len else "")
 
 
-def _safe_args_summary(args: dict) -> str:
+def _safe_args_summary(args) -> str:
     """Summarize args for log, omitting large values."""
+    if not isinstance(args, dict):
+        return str(args)[:200]
     summary = {}
     for k, v in args.items():
         v_str = str(v)
@@ -413,7 +460,12 @@ def _build_confirm_description(tool_name: str, arguments: dict, tool) -> str:
                     v = self._d.get(k, "")
                     if k == "content_len":
                         return str(len(self._d.get("content", "")))
-                    return str(v)[:80]
+                    # Code/command previews must stay readable enough
+                    # for an informed approval — keep more than 80
+                    # chars, and mark truncation explicitly.
+                    limit = 1200 if k in ("code", "command") else 300
+                    text = str(v)
+                    return text[:limit] + ("…" if len(text) > limit else "")
             return tool.confirm_message.format(args=_ArgProxy(arguments))
         except Exception:
             pass

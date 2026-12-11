@@ -5,7 +5,7 @@
 #   bash <(curl -fsSL https://raw.githubusercontent.com/a-sunny/teleport2pi/main/install.sh)
 # ============================================================
 
-set -e
+set -euo pipefail
 
 # ── Colors ───────────────────────────────────────────────────
 RED='\033[0;31m'
@@ -48,12 +48,18 @@ VENV_DIR="$INSTALL_DIR/.venv"
 # Safely set `NAME = <value>` in config/config.py. Values are passed via
 # the environment and rendered with repr(), never interpolated into the
 # python -c string — so quotes/colons/backslashes in user input can't
-# break out. Usage: set_config KEY "value" | set_config_bool KEY true
-set_config() {
-    local key="$1" value="$2"
-    CONFIG_KEY="$key" CONFIG_VALUE="$value" CONFIG_FILE="$CONFIG_FILE" python3 -c '
-import os, re
-path, key, value = os.environ["CONFIG_FILE"], os.environ["CONFIG_KEY"], os.environ["CONFIG_VALUE"]
+# break out. All three helpers share ONE snippet (mode from
+# CONFIG_MODE): str | bool | int. Usage:
+#   set_config KEY "value" | set_config_bool KEY true | set_config_int KEY 42
+_CONFIG_WRITER='import os, re
+path, key = os.environ["CONFIG_FILE"], os.environ["CONFIG_KEY"]
+mode = os.environ.get("CONFIG_MODE", "str")
+if mode == "bool":
+    value = os.environ["CONFIG_VALUE"].lower() == "true"
+elif mode == "int":
+    value = int(os.environ["CONFIG_VALUE"])
+else:
+    value = os.environ["CONFIG_VALUE"]
 with open(path) as f:
     content = f.read()
 pattern = rf"(?m)^{re.escape(key)}\s*=.*$"
@@ -65,72 +71,46 @@ else:
 with open(path, "w") as f:
     f.write(content)
 '
+
+set_config() {
+    local key="$1" value="$2"
+    CONFIG_KEY="$key" CONFIG_VALUE="$value" CONFIG_MODE=str CONFIG_FILE="$CONFIG_FILE" \
+        python3 -c "$_CONFIG_WRITER"
 }
 
 set_config_bool() {
     local key="$1" value="$2"
-    CONFIG_KEY="$key" CONFIG_VALUE="$value" CONFIG_FILE="$CONFIG_FILE" python3 -c '
-import os, re
-path, key = os.environ["CONFIG_FILE"], os.environ["CONFIG_KEY"]
-value = os.environ["CONFIG_VALUE"].lower() == "true"
-with open(path) as f:
-    content = f.read()
-pattern = rf"(?m)^{re.escape(key)}\s*=.*$"
-replacement = f"{key} = {value}"
-if re.search(pattern, content):
-    content = re.sub(pattern, replacement, content, count=1)
-else:
-    content += f"\n{replacement}\n"
-with open(path, "w") as f:
-    f.write(content)
-'
+    CONFIG_KEY="$key" CONFIG_VALUE="$value" CONFIG_MODE=bool CONFIG_FILE="$CONFIG_FILE" \
+        python3 -c "$_CONFIG_WRITER"
     success "$key = $value"
 }
 
 set_config_int() {
     local key="$1" value="$2"
-    CONFIG_KEY="$key" CONFIG_VALUE="$value" CONFIG_FILE="$CONFIG_FILE" python3 -c '
-import os, re
-path, key = os.environ["CONFIG_FILE"], os.environ["CONFIG_KEY"]
-value = int(os.environ["CONFIG_VALUE"])
-with open(path) as f:
-    content = f.read()
-pattern = rf"(?m)^{re.escape(key)}\s*=.*$"
-replacement = f"{key} = {value}"
-if re.search(pattern, content):
-    content = re.sub(pattern, replacement, content, count=1)
-else:
-    content += f"\n{replacement}\n"
-with open(path, "w") as f:
-    f.write(content)
-'
+    CONFIG_KEY="$key" CONFIG_VALUE="$value" CONFIG_MODE=int CONFIG_FILE="$CONFIG_FILE" \
+        python3 -c "$_CONFIG_WRITER"
     success "$key = $value"
 }
 
-# Ask a yes/no question. $1=prompt, $2=default (Y or N). Echoes true/false.
+# Ask a yes/no question. $1=prompt, $2=default (Y or N). Echoes true/false
+# on stdout — so ALL diagnostics must go to stderr, or they corrupt the
+# captured value when used as VAR=$(ask_yn ...).
 ask_yn() {
     local prompt="$1" default="${2:-Y}" answer=""
     while true; do
         if [ "$default" = "Y" ]; then
-            read -p "  $prompt [Y/n]: " answer
+            read -p "  $prompt [Y/n]: " answer < /dev/tty
             answer=${answer:-Y}
         else
-            read -p "  $prompt [y/N]: " answer
+            read -p "  $prompt [y/N]: " answer < /dev/tty
             answer=${answer:-N}
         fi
         case "$answer" in
             [Yy]*) echo "true"; return 0 ;;
             [Nn]*) echo "false"; return 0 ;;
-            *) warn "Please answer Y or N." ;;
+            *) echo -e "${YELLOW}[!]${RESET} Please answer Y or N." >&2 ;;
         esac
     done
-}
-
-# Ask for a value with a default. $1=prompt, $2=default. Echoes the answer.
-ask_value() {
-    local prompt="$1" default="$2" answer=""
-    read -p "  $prompt [$default]: " answer
-    echo "${answer:-$default}"
 }
 
 # ── Step 1: System check ──────────────────────────────────────
@@ -142,6 +122,9 @@ command -v git     >/dev/null 2>&1 || error "git not found. Run: sudo apt instal
 
 PY_VERSION=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
 info "Python version: $PY_VERSION"
+# Fail fast on EOL/unsupported interpreters instead of half-installing.
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
+    || error "Python >= 3.11 is required (found $PY_VERSION). Install a newer Python and re-run."
 
 if ! python3 -m venv --help >/dev/null 2>&1; then
     warn "python3-venv not found. Installing..."
@@ -156,23 +139,41 @@ header "Step 2/6 — Downloading TelePort2PI"
 if [ -d "$INSTALL_DIR/.git" ]; then
     warn "Existing installation found — updating..."
 
-    # Preserve memory data across updates
-    MEMORY_FILE="$INSTALL_DIR/data/memory.json"
-    MEMORY_BACKUP="/tmp/teleport2pi_memory_backup.json"
-    if [ -f "$MEMORY_FILE" ]; then
-        cp "$MEMORY_FILE" "$MEMORY_BACKUP"
-        info "Memory backed up before update"
+    # A dirty tree makes `git pull` abort mid-upgrade (or tangle with
+    # local edits). Refuse early with a clear message instead.
+    if ! git -C "$INSTALL_DIR" diff --quiet || ! git -C "$INSTALL_DIR" diff --cached --quiet; then
+        error "Local uncommitted changes in $INSTALL_DIR — commit or stash them, then re-run the installer."
     fi
+
+    # Preserve ALL bot data across updates (memory store + session
+    # state). These files carry the user's memories/sessions, so keep
+    # the backup in a private temp dir — never a predictable /tmp path.
+    DATA_BACKUP="$(mktemp -d)"
+    chmod 700 "$DATA_BACKUP"
+    # Clean the temp backup up on ANY exit path (incl. Ctrl-C / errors)
+    # so a failed pull can't strand user data in /tmp.
+    trap 'rm -rf "${DATA_BACKUP:-}"' EXIT
+    for f in memory.db memory.db-wal memory.db-shm memory.json \
+             memory.json.migrated bot_state.json bot_state.pkl; do
+        if [ -f "$INSTALL_DIR/data/$f" ]; then
+            cp "$INSTALL_DIR/data/$f" "$DATA_BACKUP/"
+        fi
+    done
+    info "Bot data backed up before update"
 
     git -C "$INSTALL_DIR" pull || error "Git pull failed"
 
-    # Restore memory after pull
-    if [ -f "$MEMORY_BACKUP" ]; then
-        mkdir -p "$INSTALL_DIR/data"
-        cp "$MEMORY_BACKUP" "$MEMORY_FILE"
-        rm -f "$MEMORY_BACKUP"
-        success "Memory restored after update"
-    fi
+    # Restore bot data after pull
+    mkdir -p "$INSTALL_DIR/data"
+    for f in memory.db memory.db-wal memory.db-shm memory.json \
+             memory.json.migrated bot_state.json bot_state.pkl; do
+        if [ -f "$DATA_BACKUP/$f" ]; then
+            cp "$DATA_BACKUP/$f" "$INSTALL_DIR/data/$f"
+        fi
+    done
+    rm -rf "$DATA_BACKUP"
+    trap - EXIT
+    success "Bot data restored after update"
 
     success "Updated to latest version"
 else
@@ -193,14 +194,26 @@ else
 fi
 
 source "$VENV_DIR/bin/activate"
-pip install --upgrade pip --quiet
-success "pip upgraded"
+# Pinned pip upgrade (never float on "latest" inside an installer):
+# the lockfile hashes below assume this pip's resolver behavior.
+pip install --quiet "pip==25.3" || error "Failed to pin pip"
+success "pip pinned (25.3)"
 
 # ── Step 4: Install dependencies ──────────────────────────────
 header "Step 4/6 — Installing dependencies"
 
-pip install -r requirements.txt --quiet || error "Failed to install requirements"
-success "All dependencies installed"
+# Install from the hash-pinned lockfile when present so every install
+# gets bit-identical, tamper-evident packages; fall back to the loose
+# constraints only if the lockfile is missing (older checkout).
+if [ -f "$INSTALL_DIR/requirements.lock" ]; then
+    pip install --require-hashes -r requirements.lock --quiet \
+        || error "Failed to install requirements.lock (see pip output above)"
+    success "All dependencies installed (hash-verified from requirements.lock)"
+else
+    warn "requirements.lock not found — installing requirements.txt (unpinned)"
+    pip install -r requirements.txt --quiet || error "Failed to install requirements"
+    success "All dependencies installed"
+fi
 
 # ── Step 5: Configuration ─────────────────────────────────────
 header "Step 5/6 — Configuration"
@@ -236,7 +249,8 @@ path = os.environ["CONFIG_FILE"]
 token = os.environ["BOT_TOKEN"]
 with open(path) as f:
     c = f.read()
-c = re.sub(r"TELEGRAM_BOT_TOKEN\s*=\s*\".*?\"", "TELEGRAM_BOT_TOKEN = " + repr(token), c)
+c, n = re.subn(r"(?m)^TELEGRAM_BOT_TOKEN\s*=.*$", "TELEGRAM_BOT_TOKEN = " + repr(token), c, count=1)
+assert n, "TELEGRAM_BOT_TOKEN not found in config"
 with open(path, "w") as f:
     f.write(c)
 '
@@ -255,7 +269,8 @@ path = os.environ["CONFIG_FILE"]
 user_id = int(os.environ["USER_ID"])
 with open(path) as f:
     c = f.read()
-c = re.sub(r"ALLOWED_USER_IDS\s*=\s*\[.*?\]", f"ALLOWED_USER_IDS = [{user_id}]", c)
+c, n = re.subn(r"(?m)^ALLOWED_USER_IDS\s*=.*$", f"ALLOWED_USER_IDS = [{user_id}]", c, count=1)
+assert n, "ALLOWED_USER_IDS not found in config"
 with open(path, "w") as f:
     f.write(c)
 '
@@ -293,7 +308,7 @@ if [ "$AGENT_ENABLED_VAL" = "true" ]; then
     WORKSPACE_DIR="$HOME/Documents/Teleport2PI"
     mkdir -p "$WORKSPACE_DIR"
     set_config WORKSPACE_DIR "$WORKSPACE_DIR"
-    success "Write workspace: $WORKSPACE_DIR (agent can read anywhere; writes only here)"
+    success "Write workspace: $WORKSPACE_DIR (agent reads anywhere except credential files; writes only here)"
 fi
 fi  # end: fresh-install configuration prompts
 
@@ -379,7 +394,16 @@ else
     read -p "  Install Ollama now? [Y/n]: " INSTALL_OLLAMA
     INSTALL_OLLAMA=${INSTALL_OLLAMA:-Y}
     if [[ "$INSTALL_OLLAMA" =~ ^[Yy]$ ]]; then
-        curl -fsSL https://ollama.com/install.sh | sh
+        # Download-then-run (never `curl | sh`): the script lands in a
+        # private temp file first, so a truncated/redirected download
+        # can't execute half-fetched or tampered code sight-unseen.
+        OLLAMA_INSTALLER="$(mktemp)"
+        curl -fsSL https://ollama.com/install.sh -o "$OLLAMA_INSTALLER" \
+            || error "Failed to download the Ollama installer"
+        [ -s "$OLLAMA_INSTALLER" ] || error "Ollama installer download was empty — refusing to run it"
+        info "Downloaded Ollama installer to $OLLAMA_INSTALLER — running it now"
+        sh "$OLLAMA_INSTALLER"
+        rm -f "$OLLAMA_INSTALLER"
         success "Ollama installed"
         read -p "  Enter a model to pull [recommended: $RECOMMENDED_MODEL]: " MODEL
         MODEL=${MODEL:-$RECOMMENDED_MODEL}
@@ -391,6 +415,20 @@ else
     fi
 fi
 
+# Best-effort: the memory system embeds with nomic-embed-text. Pull it
+# now so semantic memory works out of the box; if Ollama isn't running
+# yet, warn (with the exact command) instead of failing the install.
+if command -v ollama >/dev/null 2>&1; then
+    if ollama list 2>/dev/null | grep -q '^nomic-embed-text'; then
+        success "Embedding model nomic-embed-text already pulled"
+    elif ollama pull nomic-embed-text >/dev/null 2>&1; then
+        success "Embedding model pulled: nomic-embed-text (used for long-term memory)"
+    else
+        warn "Could not pull nomic-embed-text now — memory will use recency fallback until you run:"
+        warn "  ollama pull nomic-embed-text"
+    fi
+fi
+
 # Save chosen model to config using Python (safe for colons in names like qwen2.5:1.5b)
 MODEL="$MODEL" CONFIG_FILE="$CONFIG_FILE" python3 -c '
 import os, re
@@ -398,7 +436,8 @@ path = os.environ["CONFIG_FILE"]
 model = os.environ["MODEL"]
 with open(path) as f:
     c = f.read()
-c = re.sub(r"DEFAULT_MODEL\s*=\s*\".*?\"", "DEFAULT_MODEL = " + repr(model), c)
+c, n = re.subn(r"(?m)^DEFAULT_MODEL\s*=.*$", "DEFAULT_MODEL = " + repr(model), c, count=1)
+assert n, "DEFAULT_MODEL not found in config"
 with open(path, "w") as f:
     f.write(c)
 '
@@ -425,18 +464,41 @@ INSTALL_SERVICE=${INSTALL_SERVICE:-Y}
 
 if [[ "$INSTALL_SERVICE" =~ ^[Yy]$ ]]; then
     SERVICE_FILE="/etc/systemd/system/teleport2pi.service"
+    # The service user is whoever invoked us — use SUDO_USER when run
+    # via sudo, since $USER becomes "root" in that case.
+    SERVICE_USER="${SUDO_USER:-$USER}"
+    # ProtectSystem=strict makes the whole FS read-only except
+    # ReadWritePaths — the agent write workspace MUST be listed or
+    # every write_file/edit_file fails under the service. Resolve it
+    # the same way bot.py does (config WORKSPACE_DIR, else default).
+    SERVICE_WORKSPACE_DIR="$(python3 -c '
+import os, re
+cfg = os.path.join(os.path.expanduser("~"), "teleport2pi", "config", "config.py")
+ws = ""
+if os.path.exists(cfg):
+    m = re.search(r"(?m)^WORKSPACE_DIR\s*=\s*[\"\x27](.*?)[\"\x27]", open(cfg).read())
+    if m:
+        ws = m.group(1)
+print(os.path.expanduser(ws) if ws else os.path.join(os.path.expanduser("~"), "Documents", "Teleport2PI"))
+')"
+    mkdir -p "$SERVICE_WORKSPACE_DIR"
     sudo tee "$SERVICE_FILE" > /dev/null << SERVICE
 [Unit]
 Description=TelePort2PI Telegram AI Bot
 After=network.target
 
 [Service]
-User=$USER
+User=$SERVICE_USER
 WorkingDirectory=$INSTALL_DIR
 ExecStart=$VENV_DIR/bin/python bot/bot.py
 Restart=always
 RestartSec=10
 Environment=PYTHONUNBUFFERED=1
+# Least-privilege hardening: the bot needs network + its own dirs only.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=$INSTALL_DIR $SERVICE_WORKSPACE_DIR
 
 [Install]
 WantedBy=multi-user.target

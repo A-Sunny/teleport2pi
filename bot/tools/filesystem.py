@@ -2,13 +2,20 @@
 TelePort2PI — Filesystem Tools
 Provides: list_files, read_file, search_files, write_file, edit_file
 
-Security model (read anywhere, write only in workspace):
-  - Reads (list/read/search) may touch any path on the host — the user
-    explicitly wants the agent to inspect the whole device.
+Security model (read almost anywhere, write only in workspace):
+  - Reads (list/read/search) may touch any path on the host EXCEPT a
+    secret-bearing denylist: SSH/GPG material, private keys and certs,
+    .env files, /etc/shadow & friends, cloud credential stores, and
+    TelePort2PI's own config/state/memory files. A prompt injection
+    (web page, memory, skill) must not be able to exfiltrate the bot
+    token or the user's SSH keys through a SAFE-permission tool.
   - Writes (write/edit) are confined to WORKSPACE_DIR (default
     ~/Documents/Teleport2PI): resolved with os.path.realpath(), then
     boundary-checked to block ../ traversal, absolute escapes, and
-    symlinks pointing outside.
+    symlinks pointing outside — AND the same secret denylist applies,
+    so the agent can never overwrite a key/env/config file either.
+  - Writes are atomic (temp file + os.replace): a power cut mid-write
+    leaves the previous file intact instead of a truncated one.
   - Max file size is enforced on reads.
   - Dangerous directories (.git, __pycache__, venv, node_modules) are
     excluded from search by default.
@@ -20,25 +27,89 @@ import fnmatch
 import logging
 import os
 import re
+import stat
+import tempfile
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
 # Directories excluded from search by default
 _SEARCH_EXCLUDE_DIRS = {".git", "__pycache__", "venv", ".venv", "node_modules", ".tox", "dist", "build"}
 
+# ── Secret denylist (reads anywhere EXCEPT these) ──────────────────
+# A SAFE-permission read tool is an exfiltration channel if the model
+# is prompt-injected, so anything that conventionally holds credentials
+# is hard-blocked for read/search and write/edit alike. Paths are
+# compared after realpath() resolution, so symlinks and ../ tricks
+# resolve into the denylist instead of around it.
+_SENSITIVE_DIRS = frozenset({
+    ".ssh", ".gnupg", ".aws", ".azure", ".config/gcloud", ".kube",
+    ".docker", ".password-store", ".mozilla", ".thunderbird",
+})
+_SENSITIVE_EXACT_NAMES = frozenset({
+    ".env", ".netrc", ".pgpass", ".npmrc", ".pypirc",
+    "shadow", "gshadow", "sudoers", "master.passwd",
+    "credentials", "credentials.json", "service-account.json",
+    "service_account.json", "keyfile.json", "keyfile",
+    "id_dsa", "id_rsa", "id_ecdsa", "id_ed25519", "id_ecdsa_sk",
+    "id_ed25519_sk", "identity", "identity.pub",
+    ".keystore", ".jks",
+})
+_SENSITIVE_NAME_PREFIXES = (
+    ".env.", ".env_",      # .env.local, .env.production, ...
+    "id_dsa", "id_rsa", "id_ecdsa", "id_ed25519",  # incl. .pub/.old variants
+)
+_SENSITIVE_SUFFIXES = (
+    ".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx",
+    ".ovpn", ".agilekeychain", ".onepassword",
+)
+_SENSITIVE_SYSTEM_PATHS = (
+    "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d",
+    "/etc/master.passwd", "/etc/ssh", "/root",
+)
 
-def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[dict]:
+
+def make_filesystem_tools(
+    workspace_dir: str,
+    max_output: int = 20000,
+    sensitive_paths: Iterable[str] = (),
+) -> list[dict]:
     """
     Return a list of tool-handler dicts for filesystem operations.
-    workspace_dir: absolute path to the permitted root.
+    workspace_dir: absolute path to the permitted root (writes confined here).
     max_output:    max characters to return from file reads/searches.
+    sensitive_paths: extra files that are always blocked for
+        read/search/write (TelePort2PI's own config/state/memory files).
 
     Returns a list of dicts: {"tool": Tool, "handler": callable}
     Importers should use register_filesystem_tools() instead.
     """
     workspace = Path(os.path.realpath(workspace_dir))
+    _blocked_exact = frozenset(
+        os.path.realpath(p) for p in sensitive_paths if p
+    )
+
+    def _is_sensitive_path(target: Path) -> bool:
+        """True if *target* (already realpath-resolved) is secret-bearing."""
+        if str(target) in _blocked_exact:
+            return True
+        name = target.name.lower()
+        if name.startswith(_SENSITIVE_NAME_PREFIXES):
+            return True
+        if name in _SENSITIVE_EXACT_NAMES or name.endswith(_SENSITIVE_SUFFIXES):
+            return True
+        # Any path component matches a credential directory?
+        parts = target.parts
+        for i, part in enumerate(parts):
+            if part.lower() in _SENSITIVE_DIRS:
+                return True
+            # ".config/gcloud" style: check the two-component suffix too
+            if i + 1 < len(parts) and f"{part.lower()}/{parts[i + 1].lower()}" in _SENSITIVE_DIRS:
+                return True
+        s = str(target)
+        return any(s == p or s.startswith(p.rstrip("/") + os.sep)
+                   for p in _SENSITIVE_SYSTEM_PATHS)
 
     def _resolve_safe(rel_path: str) -> Path:
         """Resolve *rel_path* for WRITES: must stay inside the workspace.
@@ -61,7 +132,43 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
                 f"Path '{rel_path}' is outside the permitted workspace. "
                 f"Writes are confined to: {workspace}"
             )
+        # The secret denylist applies to writes too: the agent must
+        # never create/overwrite a key, .env, or config file — even
+        # inside the workspace (e.g. a symlinked credential store).
+        if _is_sensitive_path(candidate):
+            raise PermissionError(
+                f"Path '{rel_path}' looks like a credential/secret file "
+                "and cannot be written by the agent."
+            )
         return candidate
+
+    def _write_text_atomic(target: Path, content: str) -> None:
+        """Write *content* atomically: temp file in the same dir + os.replace.
+
+        A power cut mid-write leaves the previous file intact instead of
+        a truncated one (an SD-card Pi loses power often). Preserves the
+        existing file's mode; new files get 0o644.
+        """
+        target.parent.mkdir(parents=True, exist_ok=True)
+        mode = 0o644
+        try:
+            mode = stat.S_IMODE(target.stat().st_mode)
+        except OSError:
+            pass
+        fd, tmp = tempfile.mkstemp(
+            dir=str(target.parent), prefix=".t2pi_write_", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+            os.chmod(tmp, mode)
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def _resolve_read(rel_path: str) -> tuple[Path, Path]:
         """Resolve *rel_path* for READS: anywhere on the host.
@@ -196,6 +303,19 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
         if not target.is_file():
             return {"success": False, "error": f"Not a file: {path}"}
 
+        # Secret denylist: keys, .env files, SSH/GPG stores, the bot's
+        # own config/state files — never readable via a SAFE tool.
+        if _is_sensitive_path(target):
+            logger.warning("Blocked sensitive read_file: %s", target)
+            return {
+                "success": False,
+                "error": (
+                    f"Access to '{path}' is blocked: it looks like a "
+                    "credential/secret file (key, .env, SSH/GPG store, "
+                    "or the bot's own config/state)."
+                ),
+            }
+
         # Guard against huge binary files
         size = target.stat().st_size
         if size > 10 * 1024 * 1024:  # 10 MB hard cap
@@ -245,6 +365,18 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
         if not target.exists():
             return {"success": False, "error": f"Path does not exist: {path}"}
 
+        # Searching inside a secret location (or a sensitive file
+        # itself) would leak credentials one matching line at a time.
+        if _is_sensitive_path(target):
+            logger.warning("Blocked sensitive search_files: %s", target)
+            return {
+                "success": False,
+                "error": (
+                    f"Searching '{path}' is blocked: it looks like a "
+                    "credential/secret location."
+                ),
+            }
+
         try:
             pattern = re.compile(query, re.IGNORECASE)
         except re.error as e:
@@ -267,6 +399,11 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
                     continue
 
                 filepath = Path(root) / filename
+
+                # Never search inside secret files (.env, keys, config)
+                resolved = Path(os.path.realpath(filepath))
+                if _is_sensitive_path(resolved):
+                    continue
 
                 # Skip binary / very large files
                 try:
@@ -311,8 +448,7 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
             return {"success": False, "error": str(e)}
 
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            _write_text_atomic(target, content)
             return {
                 "success": True,
                 "output": f"Written {len(content)} chars to {path}",
@@ -363,7 +499,7 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
         new_text = text.replace(old_content, new_content, 1)
 
         try:
-            target.write_text(new_text, encoding="utf-8")
+            _write_text_atomic(target, new_text)
         except OSError as e:
             return {"success": False, "error": f"Cannot write file: {e}"}
 
@@ -381,14 +517,23 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
     }
 
 
-def register_filesystem_tools(registry, workspace_dir: str, max_output: int = 20000) -> None:
+def register_filesystem_tools(
+    registry,
+    workspace_dir: str,
+    max_output: int = 20000,
+    sensitive_paths: Iterable[str] = (),
+) -> None:
     """
     Create and register all filesystem tools into the given ToolRegistry.
     Called from bot.py during startup.
     """
     from .registry import Tool, PermissionLevel
 
-    handlers = make_filesystem_tools(workspace_dir=workspace_dir, max_output=max_output)
+    handlers = make_filesystem_tools(
+        workspace_dir=workspace_dir,
+        max_output=max_output,
+        sensitive_paths=sensitive_paths,
+    )
 
     registry.register(Tool(
         name="list_files",

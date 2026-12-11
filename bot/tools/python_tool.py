@@ -135,5 +135,7 @@ def register_python_tool(
         permission=PermissionLevel.CONFIRM,
         timeout=timeout,
         category="Python",
-        confirm_message="Execute Python code",
+        # Show the code being approved (the loop caps the preview);
+        # a bare "Execute Python code" would be a blind approval.
+        confirm_message="Execute Python code:\n```python\n{args[code]}\n```",
     ))

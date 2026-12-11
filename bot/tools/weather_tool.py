@@ -7,8 +7,8 @@ Current conditions + a few days of forecast for a place, via Open-Meteo
 api.open-meteo.com for the forecast.
 
 When no location is given, the device's own location is estimated from
-its public IP (ip-api.com, cached for the bot's lifetime); if that fails,
-the hostname is used as a last-resort place guess.
+its public IP (ipwho.is over HTTPS, cached after first success); if
+that fails, the hostname is used as a last-resort place guess.
 
 Registered SAFE (no confirmation) and always on when agent mode is on —
 no installer prompt, no config flag. Plain urllib, no new dependency.
@@ -29,7 +29,12 @@ logger = logging.getLogger(__name__)
 
 _GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 _FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
-_IP_LOCATION_URL = "http://ip-api.com/json/?fields=status,country,regionName,city,lat,lon,timezone"
+# HTTPS only: the previous ip-api.com endpoint was plaintext HTTP, so
+# any on-path attacker could spoof the device's location (and read the
+# device's public IP/location in cleartext). ipwho.is serves the same
+# fields over HTTPS with no API key (ipapi.co sits behind Cloudflare
+# bot-protection and 403s datacenter/Pi IPs).
+_IP_LOCATION_URL = "https://ipwho.is/"
 _USER_AGENT = "TelePort2PI/2.0 (weather tool)"
 
 # Cache the (slow-changing) IP-based location for the bot's lifetime.
@@ -93,27 +98,43 @@ def _fmt_place(place: dict) -> str:
 
 
 def _detect_device_location(timeout: int) -> Optional[dict]:
-    """Estimate this device's location from its public IP (ip-api.com).
+    """Estimate this device's location from its public IP (ipwho.is).
 
-    Returns {latitude, longitude, name, timezone} or None. Cached after
-    the first successful lookup (the answer barely changes). No API key.
+    Returns {latitude, longitude, name, timezone} or None. Only a
+    SUCCESS is cached (for the bot's lifetime — the answer barely
+    changes); a failure is retried on the next call instead of being
+    remembered forever. No API key.
     """
     global _cached_ip_location, _ip_location_resolved
     if _ip_location_resolved:
         return _cached_ip_location
-    _ip_location_resolved = True
     try:
         data = _get_json(_IP_LOCATION_URL, timeout)
-        if data.get("status") == "success" and data.get("lat") is not None and data.get("lon") is not None:
+        # ipwho.is: success flag + flat latitude/longitude fields.
+        # Tolerate the shape variants of the other free endpoints too.
+        ok = (
+            data.get("success") is True
+            or data.get("status") == "success"
+            or not data.get("error")
+        )
+        if ok and data.get("latitude") is not None and data.get("longitude") is not None:
             name = ", ".join(
-                p for p in [data.get("city"), data.get("regionName"), data.get("country")] if p
+                p for p in [
+                    data.get("city"),
+                    data.get("region"),
+                    data.get("country_name") or data.get("country"),
+                ] if p
             ) or "current location"
+            tz = data.get("timezone") or "UTC"
+            if isinstance(tz, dict):  # ipwho.is nests it: {"id": "Asia/Dhaka", ...}
+                tz = tz.get("id") or "UTC"
             _cached_ip_location = {
-                "latitude": data.get("lat"),
-                "longitude": data.get("lon"),
+                "latitude": data.get("latitude"),
+                "longitude": data.get("longitude"),
                 "name": name,
-                "timezone": data.get("timezone") or "UTC",
+                "timezone": tz,
             }
+            _ip_location_resolved = True
             logger.info("Device location (by IP): %s", _cached_ip_location)
     except Exception as e:
         logger.debug("IP-based location detection failed: %s", e)

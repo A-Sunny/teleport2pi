@@ -10,10 +10,32 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+# A commit/ref argument is model-controlled and SAFE tools run without
+# confirmation, so it must never be able to act as a git option:
+# "--output=<path>" would write the diff anywhere the user can write,
+# "--ext-diff"/pager tricks are command execution, etc. Allow only a
+# plain ref shape and reject anything option-like outright.
+_VALID_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/^{}~@-]*$")
+# ".." (range), ":" (rev:path / magic) and "//" are git constructs we
+# never need here; also reject a trailing "." / ".lock" (ref locking).
+_INVALID_REF_PARTS = ("..", ":", "//", "@{")
+
+
+def _is_valid_ref(ref: str) -> bool:
+    """True if *ref* is a plausible commit/branch/ref-name argument."""
+    if not ref or ref.startswith("-"):
+        return False
+    if any(p in ref for p in _INVALID_REF_PARTS):
+        return False
+    if ref.endswith((".", ".lock")):
+        return False
+    return bool(_VALID_REF_RE.match(ref))
 
 _GIT_ENV = {
     "GIT_TERMINAL_PROMPT": "0",
@@ -70,19 +92,32 @@ def make_git_tools(workspace_dir: str, max_output: int = 20000) -> dict:
         path: Optional[str] = None,
         commit: Optional[str] = None,
     ) -> dict:
+        if commit and not _is_valid_ref(str(commit)):
+            logger.warning("Blocked invalid git_diff ref: %r", commit)
+            return {
+                "success": False,
+                "error": (
+                    f"Invalid commit/ref {commit!r}. Pass a plain commit hash, "
+                    "branch, or tag name (options like '--output=…' are not allowed)."
+                ),
+            }
         args = ["diff"]
         if staged:
             args.append("--staged")
         if commit:
-            args.append(commit)
+            args.append(str(commit))
         if path:
-            args += ["--", path]
+            args += ["--", str(path)]
         ok, out = _git(args, cwd=workspace_dir)
         output = out[:max_output] + ("\n... (truncated)" if len(out) > max_output else "")
         return {"success": ok, "output": output or "(no diff)"}
 
     def git_log(max_count: int = 10, oneline: bool = True) -> dict:
-        args = ["log", f"--max-count={min(max_count, 50)}"]
+        try:
+            count = int(max_count)  # model may send a string
+        except (TypeError, ValueError):
+            count = 10
+        args = ["log", f"--max-count={max(1, min(count, 50))}"]
         if oneline:
             args.append("--oneline")
         ok, out = _git(args, cwd=workspace_dir)

@@ -7,9 +7,11 @@ Usage:
 """
 
 import asyncio
+import json
 import logging
 import os
 import sys
+import tempfile
 import time
 from collections import defaultdict
 
@@ -19,8 +21,9 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    DictPersistence,
     MessageHandler,
-    PicklePersistence,
+    PersistenceInput,
     filters,
 )
 
@@ -30,6 +33,86 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from config import load_config
+
+
+class JsonFilePersistence(DictPersistence):
+    """File-backed :class:`DictPersistence` storing only ``user_data`` as JSON.
+
+    Replaces the old ``PicklePersistence``: a pickle state file is
+    arbitrary-code-execution on restart for anyone who can write
+    ``data/bot_state.pkl`` (and the agent's CONFIRM-level tools can write
+    files). JSON can only ever become plain dicts/lists/strings/numbers,
+    so loading it is safe no matter how it got there.
+
+    Writes are atomic (temp file in the same directory + ``os.replace``)
+    and restricted to owner-only permissions, so a power cut mid-write
+    can't corrupt the session store on the Pi's SD card.
+    """
+
+    def __init__(self, filepath: str) -> None:
+        self._filepath = filepath
+        user_data_json = ""
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                user_data_json = f.read()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logging.getLogger(__name__).warning(
+                "Could not read persistence file %s (%s) — starting with empty sessions",
+                filepath, e,
+            )
+        try:
+            super().__init__(
+                store_data=PersistenceInput(
+                    bot_data=False, chat_data=False, user_data=True, callback_data=False
+                ),
+                user_data_json=user_data_json,
+            )
+        except TypeError as e:
+            # Corrupt/hand-edited state file: never crash-loop the bot
+            # on startup — log loudly and start with empty sessions.
+            logging.getLogger(__name__).warning(
+                "Persistence file %s is unreadable (%s) — "
+                "starting with empty sessions (history will be rebuilt)",
+                filepath, e,
+            )
+            super().__init__(
+                store_data=PersistenceInput(
+                    bot_data=False, chat_data=False, user_data=True, callback_data=False
+                ),
+                user_data_json="",
+            )
+
+    async def update_user_data(self, user_id: int, data: dict) -> None:
+        await super().update_user_data(user_id, data)
+        self._write_user_data()
+
+    async def drop_user_data(self, user_id: int) -> None:
+        await super().drop_user_data(user_id)
+        self._write_user_data()
+
+    def _write_user_data(self) -> None:
+        raw = self._user_data or {}
+        # PTB keys user_data by int; JSON needs strings. DictPersistence
+        # already re-encodes on load, keys just need to survive the trip.
+        payload = {str(uid): value for uid, value in raw.items()}
+        directory = os.path.dirname(os.path.abspath(self._filepath))
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(
+            dir=directory, prefix=".bot_state_", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, self._filepath)
+        except BaseException:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
 
 try:
     config = load_config()
@@ -299,20 +382,35 @@ async def _handle_agent_message(
     # no monkey-patching of the shared ConfirmationManager.
     async def send_confirmation(op_id: str, description: str) -> None:
         keyboard = make_confirmation_keyboard(op_id)
+        timeout = getattr(config, "CONFIRMATION_TIMEOUT_SECONDS", 120)
         try:
             await update.message.reply_text(
                 f"⚠️ *Confirmation required*\n\n{description}\n\n"
-                "_This will expire in "
-                f"{getattr(config, 'CONFIRMATION_TIMEOUT_SECONDS', 60)}s._",
+                f"_This will expire in {timeout}s._",
                 parse_mode="Markdown",
                 reply_markup=keyboard,
             )
         except Exception as e:
-            logger.warning("Failed to send confirmation message: %s", e)
+            # The description embeds model-controlled text (file paths,
+            # code previews) — stray Markdown metacharacters can make
+            # Telegram reject it. Fall back to plain text so the user
+            # can still approve/deny instead of the request timing out.
+            logger.warning(
+                "Confirmation message (Markdown) failed (%s) — retrying as plain text", e
+            )
+            try:
+                await update.message.reply_text(
+                    f"⚠️ Confirmation required\n\n{description}\n\n"
+                    f"This will expire in {timeout}s.",
+                    reply_markup=keyboard,
+                )
+            except Exception as e2:
+                logger.warning("Failed to send confirmation message: %s", e2)
 
-    # Set up cancellation
+    # Set up cancellation. The event is an asyncio object and user_data
+    # is JSON-persisted, so it lives in state.py — never in user_data.
     cancel_event = asyncio.Event()
-    context.user_data["agent_cancel_event"] = cancel_event
+    state.set_agent_cancel_event(user_id, cancel_event)
 
     active_skills = context.user_data.get("active_skills", [])
 
@@ -337,7 +435,7 @@ async def _handle_agent_message(
         await status_msg.edit_text(f"❌ Agent error: {e}")
         return
     finally:
-        context.user_data.pop("agent_cancel_event", None)
+        state.clear_agent_cancel_event(user_id, cancel_event)
 
     # Remove or clear status message
     try:
@@ -442,19 +540,16 @@ def main() -> None:
     state.memory = memory
     state.agent_enabled = bool(config.AGENT_ENABLED)
 
-    # Persist per-user state only (history/model/agent-mode/last_active).
+    # Persist per-user state only (history/model/agent-mode/last_active)
+    # as JSON — never pickle: loading a pickle executes arbitrary code,
+    # and the agent's own CONFIRM-level tools can write files.
     # bot_data/chat_data/callback_data are explicitly NOT stored.
-    from telegram.ext import PersistenceInput
-
+    # (An old data/bot_state.pkl from pre-JSON installs is deliberately
+    # ignored/unread — sessions simply start fresh once.)
     _project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    _persistence_path = os.path.join(_project_root, "data", "bot_state.pkl")
+    _persistence_path = os.path.join(_project_root, "data", "bot_state.json")
     os.makedirs(os.path.dirname(_persistence_path), exist_ok=True)
-    persistence = PicklePersistence(
-        filepath=_persistence_path,
-        store_data=PersistenceInput(
-            bot_data=False, chat_data=False, user_data=True, callback_data=False
-        ),
-    )
+    persistence = JsonFilePersistence(filepath=_persistence_path)
 
     app = (
         Application.builder()
@@ -530,6 +625,20 @@ def _setup_agent(app, ollama, config) -> None:
         workspace_dir,
     )
 
+    # The bot's own secret-bearing files are never readable/searchable
+    # through the agent tools (a prompt injection must not be able to
+    # exfiltrate the Telegram token or session/memory stores).
+    sensitive_paths = (
+        _os.path.join(project_root, "config", "config.py"),
+        _os.path.join(project_root, "data", "bot_state.json"),
+        _os.path.join(project_root, "data", "bot_state.pkl"),
+        _os.path.join(project_root, "data", "memory.db"),
+        _os.path.join(project_root, "data", "memory.db-wal"),
+        _os.path.join(project_root, "data", "memory.db-shm"),
+        _os.path.join(project_root, "data", "memory.json"),
+        _os.path.join(project_root, "data", "memory.json.migrated"),
+    )
+
     # Config values (typed TelePortConfig with safe defaults)
     max_iterations = config.MAX_TOOL_ITERATIONS
     tool_timeout = config.TOOL_TIMEOUT
@@ -555,7 +664,12 @@ def _setup_agent(app, ollama, config) -> None:
     registry = ToolRegistry()
 
     # Always register filesystem tools
-    register_filesystem_tools(registry, workspace_dir=workspace_dir, max_output=max_tool_output)
+    register_filesystem_tools(
+        registry,
+        workspace_dir=workspace_dir,
+        max_output=max_tool_output,
+        sensitive_paths=sensitive_paths,
+    )
     logger.info("✅ Filesystem tools registered")
 
     # Device status and weather are read-only — always available in agent

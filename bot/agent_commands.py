@@ -42,8 +42,8 @@ async def cmd_agent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     context.user_data["agent_mode"] = True
-    # Clear any previous cancel event
-    context.user_data.pop("agent_cancel_event", None)
+    # Drop any stale cancel event (kept in state.py, never in user_data)
+    state.clear_agent_cancel_event(update.effective_user.id)
 
     enabled_tools = registry.list_enabled()
     tool_count = len(enabled_tools)
@@ -220,7 +220,7 @@ async def cmd_skill(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 @authorized_only
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Cancel any running agent operation for this user."""
-    cancel_event = context.user_data.get("agent_cancel_event")
+    cancel_event = state.get_agent_cancel_event(update.effective_user.id)
     if cancel_event is None:
         await update.message.reply_text(
             "❓ No agent operation is currently running.",
@@ -228,7 +228,7 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     cancel_event.set()
-    context.user_data.pop("agent_cancel_event", None)
+    state.clear_agent_cancel_event(update.effective_user.id, cancel_event)
     await update.message.reply_text(
         "🛑 Cancellation requested. The agent will stop after the current tool completes."
     )

@@ -70,7 +70,13 @@ class ConfirmationManager:
         """
         self._cleanup_expired()
 
-        op_id = str(uuid.uuid4())[:8]
+        # Full UUID: an 8-hex-char id has only 32 bits — two near-
+        # simultaneous requests could collide and silently overwrite
+        # each other's pending entry, resolving the wrong operation.
+        # (32 hex chars still fits Telegram's 64-byte callback_data.)
+        op_id = uuid.uuid4().hex
+        while op_id in self._pending:
+            op_id = uuid.uuid4().hex
         future: asyncio.Future = asyncio.get_running_loop().create_future()
 
         self._pending[op_id] = PendingConfirmation(

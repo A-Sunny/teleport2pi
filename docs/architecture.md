@@ -62,7 +62,7 @@ TelePort2PI v2 is a four-layer system: a Telegram interface, a Python bot servic
 │  │  • shell.py — run_command (timeout, env sanitized)       │ │
 │  │  • python_tool.py — python_exec (subprocess isolated)    │ │
 │  │  • git_tool.py — status/diff/log/commit                  │ │
-│  │  • web_tool.py — search/fetch (stdlib urllib)            │ │
+│  │  • web_tool.py — search (ddgs) / fetch (SSRF-guarded)    │ │
 │  └──────────────────────────────────────────────────────────┘ │
 │                                                               │
 └───────────────────────────────────────────────────────────────┘
@@ -121,16 +121,15 @@ No inbound ports required. The Pi only makes outbound connections.
 
 ### Backward compatibility
 
-`AGENT_ENABLED = False` (the default) makes v2 behave identically to v1.
-Existing `config.py` files work without modification — all new config keys use `getattr(config, 'KEY', default)`.
+`AGENT_ENABLED = False` makes v2 behave identically to v1 (plain chat, no tools). Note the shipped default is `True` — agent mode is on for new sessions unless you opt out. Existing `config.py` files work without modification: `bot/config.py` loads the user file once and exposes a typed `TelePortConfig`, filling anything missing from safe defaults (older configs simply get the defaults for new keys).
 
 ### Async architecture
 
-python-telegram-bot 21.x is fully async. The OllamaClient uses synchronous `requests`, which is called via `asyncio.to_thread()` in the agent loop to avoid blocking the event loop.
+python-telegram-bot 22.x is fully async. The OllamaClient uses synchronous `requests`, which is called via `asyncio.to_thread()` in the agent loop to avoid blocking the event loop.
 
 ### Workspace sandbox
 
-Every filesystem tool resolves paths with `os.path.realpath()` and checks the result against `WORKSPACE_DIR`. This blocks `../` traversal, absolute paths, and symlinks that escape the workspace.
+Writes/edits resolve paths with `os.path.realpath()` and check the result against `WORKSPACE_DIR`. This blocks `../` traversal, absolute escapes, and symlinks that escape the workspace. Reads may go anywhere **except** a secret denylist (SSH/GPG stores, key/cert files, `.env*`, `/etc/shadow`, cloud credential stores, and the bot's own config/state/memory files) — the same denylist also blocks writes, so the agent can never overwrite a credential file. This is the prompt-injection containment boundary.
 
 ### Memory integration
 
@@ -146,7 +145,11 @@ The memory system (introduced in v1) is fully preserved. In agent mode, memory c
 | `bot/commands.py` | All `/command` handlers |
 | `bot/agent_commands.py` | `/agent` `/normal` `/tools` `/skills` `/skill` `/cancel` |
 | `bot/ollama_client.py` | Ollama REST client (chat, generate, chat_with_tools) |
-| `bot/memory.py` | Per-user memory with cosine-similarity retrieval |
+| `bot/memory.py` | Per-user memory (SQLite `data/memory.db`, WAL) with embedding retrieval (`nomic-embed-text`; recency fallback) |
+| `bot/config.py` | Typed config loader with safe defaults |
+| `bot/state.py` | Process-wide service singletons (never persisted/serialized) |
+| `bot/auth.py` | Fail-closed whitelist guard (`authorized_only`) |
+| `bot/markdown.py` | Model-text → Telegram MarkdownV2 conversion |
 | `bot/memory_commands.py` | Memory command handlers |
 | `bot/agent/agent.py` | Agent facade — wires all agent components |
 | `bot/agent/loop.py` | Agentic iteration loop with tool execution |
@@ -156,12 +159,14 @@ The memory system (introduced in v1) is fully preserved. In agent mode, memory c
 | `bot/tools/shell.py` | run_command with env sanitization |
 | `bot/tools/python_tool.py` | python_exec via subprocess |
 | `bot/tools/git_tool.py` | Git read/write tools |
-| `bot/tools/web_tool.py` | DuckDuckGo search + URL fetch |
+| `bot/tools/web_tool.py` | Web search (`ddgs` metasearch) + SSRF-guarded URL fetch |
+| `bot/tools/weather_tool.py` | Weather via Open-Meteo (no API key; IP-geolocation over HTTPS) |
+| `bot/tools/device_tool.py` | Device status (CPU/mem/disk/temp/uptime) |
 | `bot/skills/manager.py` | Skill discovery, YAML parsing, caching |
 | `skills/*/SKILL.md` | Skill instruction files |
 | `config/config.example.py` | Configuration template |
-| `data/memory.json` | Persistent memory store |
-| `tests/` | Unit tests (stdlib unittest, no pytest required) |
+| `data/memory.db` | Persistent memory store (SQLite; legacy `memory.json` auto-migrates) |
+| `data/bot_state.json` | Persisted per-user sessions (JSON, `0600` — never pickle) |
 
 ---
 
@@ -169,10 +174,13 @@ The memory system (introduced in v1) is fully preserved. In agent mode, memory c
 
 | Layer | Control |
 |-------|---------|
-| Telegram auth | `ALLOWED_USER_IDS` whitelist, checked in `bot.py` |
+| Telegram auth | `ALLOWED_USER_IDS` whitelist, checked in `bot.py` (**fail-closed**: empty whitelist = nobody authorized) |
 | Rate limiting | Per-user in-memory counter |
 | Tool permissions | `PermissionLevel.SAFE / CONFIRM / DISABLED` |
-| Workspace sandbox | `realpath()` + boundary check against `WORKSPACE_DIR` |
+| Workspace sandbox | `realpath()` + boundary check against `WORKSPACE_DIR` (writes/edits) |
+| Secret denylist | Reads/searches/writes blocked for credential paths (`.ssh`, `.gnupg`, keys/certs, `.env*`, `/etc/shadow`, cloud credential stores, bot's own config/state) — prompt-injection containment |
+| Persistence | JSON state (`bot_state.json`, `0600`, atomic writes) — never pickle; SQLite memory (WAL) |
+| Supply chain | Hash-pinned `requirements.lock` installed with `--require-hashes` |
 | Shell secrets | Sanitized env: no `TELEGRAM_BOT_TOKEN`, API keys, etc. |
 | Tool timeout | `subprocess.run(timeout=TOOL_TIMEOUT)` |
 | Output limit | All tool output truncated to `MAX_TOOL_OUTPUT` |

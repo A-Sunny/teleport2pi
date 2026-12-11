@@ -212,6 +212,7 @@ data/memory.json
 data/memory.json.migrated
 data/memory.db
 data/memory.db-*
+data/bot_state.json
 data/bot_state.pkl
 logs/
 *.log
@@ -223,6 +224,10 @@ update.log
 tests/
 htmlcov/
 .coverage*
+
+# Local dev/security notes — not published to GitHub
+.python-version
+SECURITY.md
 
 # Local Command Code state
 .commandcode/taste/

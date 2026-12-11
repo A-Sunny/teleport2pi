@@ -7,6 +7,8 @@
 #   bash <(curl -fsSL https://raw.githubusercontent.com/a-sunny/teleport2pi/main/uninstall.sh)
 # ============================================================
 
+set -euo pipefail
+
 # ── Colors ───────────────────────────────────────────────────
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -39,6 +41,27 @@ echo -e "${RESET}"
 
 INSTALL_DIR="$HOME/teleport2pi"
 SERVICE_FILE="/etc/systemd/system/teleport2pi.service"
+
+# Refuse to recursively delete anything that isn't a plausible,
+# non-empty path under HOME (or an explicit system path). Guards
+# against HOME being empty/unset turning `rm -rf "$HOME/x"` into
+# `rm -rf "/x"`-style disasters. Usage: safe_rm_rf "$path" [sudo]
+safe_rm_rf() {
+    local target="$1" use_sudo="${2:-}"
+    if [ -z "${target:-}" ] || [ "$target" = "/" ] || [ "$target" = "$HOME" ]; then
+        warn "Refusing to remove suspicious path: '${target:-}'"
+        return 1
+    fi
+    case "$target" in
+        "$HOME"/*|/usr/share/ollama|/usr/local/bin/ollama) ;;
+        *) warn "Refusing to remove path outside expected locations: $target"; return 1 ;;
+    esac
+    if [ "$use_sudo" = "sudo" ]; then
+        sudo rm -rf "$target"
+    else
+        rm -rf "$target"
+    fi
+}
 
 # ── Confirm ───────────────────────────────────────────────────
 echo -e "${BOLD}${RED}WARNING: This will completely remove TelePort2PI.${RESET}"
@@ -90,16 +113,19 @@ if [ -d "$INSTALL_DIR" ]; then
     if [[ "$KEEP_CONFIG" =~ ^[Yy]$ ]] && [ -f "$INSTALL_DIR/config/config.py" ]; then
         CONFIG_BACKUP="$HOME/teleport2pi_config_backup.py"
         cp "$INSTALL_DIR/config/config.py" "$CONFIG_BACKUP"
+        # Contains the Telegram bot token — owner-only, like the real config.
+        chmod 600 "$CONFIG_BACKUP"
         info "Config backed up to: $CONFIG_BACKUP"
     fi
 
     # Bot data (memories + sessions) lives in data/: memory.db (SQLite),
-    # bot_state.pkl (persisted sessions), legacy memory.json.
+    # bot_state.json (persisted sessions; legacy bot_state.pkl ignored),
+    # legacy memory.json.
     # Back up ALL of it — the old script only looked for memory.json and
     # would have silently destroyed the SQLite store.
     DATA_DIR="$INSTALL_DIR/data"
     HAVE_DATA=0
-    for f in memory.db bot_state.pkl memory.json; do
+    for f in memory.db bot_state.json bot_state.pkl memory.json; do
         [ -f "$DATA_DIR/$f" ] && HAVE_DATA=1
     done
     if [ "$HAVE_DATA" -eq 1 ]; then
@@ -111,7 +137,8 @@ if [ -d "$INSTALL_DIR" ]; then
         if [[ "$KEEP_MEMORY" =~ ^[Yy]$ ]]; then
             MEMORY_BACKUP="$HOME/teleport2pi_data_backup"
             mkdir -p "$MEMORY_BACKUP"
-            for f in memory.db bot_state.pkl memory.json memory.json.migrated; do
+            chmod 700 "$MEMORY_BACKUP"
+            for f in memory.db memory.db-wal memory.db-shm bot_state.json bot_state.pkl memory.json memory.json.migrated; do
                 [ -f "$DATA_DIR/$f" ] && cp "$DATA_DIR/$f" "$MEMORY_BACKUP/"
             done
             info "Bot data backed up to: $MEMORY_BACKUP/"
@@ -120,7 +147,7 @@ if [ -d "$INSTALL_DIR" ]; then
         fi
     fi
 
-    rm -rf "$INSTALL_DIR"
+    safe_rm_rf "$INSTALL_DIR"
     success "Removed $INSTALL_DIR"
 else
     warn "Installation directory not found: $INSTALL_DIR"
@@ -135,7 +162,7 @@ if [ -d "$WORKSPACE_DIR" ]; then
     read -p "  Remove the agent workspace $WORKSPACE_DIR (files the agent wrote)? [y/N]: " REMOVE_WS
     REMOVE_WS=${REMOVE_WS:-N}
     if [[ "$REMOVE_WS" =~ ^[Yy]$ ]]; then
-        rm -rf "$WORKSPACE_DIR"
+        safe_rm_rf "$WORKSPACE_DIR"
         success "Removed $WORKSPACE_DIR"
     else
         info "Workspace kept at $WORKSPACE_DIR"
@@ -149,7 +176,7 @@ for d in "$HOME"/teleport2pi_backup_*; do
     read -p "  Remove old update backup $d? [y/N]: " REMOVE_BK
     REMOVE_BK=${REMOVE_BK:-N}
     if [[ "$REMOVE_BK" =~ ^[Yy]$ ]]; then
-        rm -rf "$d"
+        safe_rm_rf "$d"
         success "Removed $d"
     else
         info "Kept $d"
@@ -171,13 +198,24 @@ if command -v ollama >/dev/null 2>&1; then
         info "Stopping Ollama service..."
         sudo systemctl stop ollama 2>/dev/null || true
         sudo systemctl disable ollama 2>/dev/null || true
+        # User-level service (installed via `ollama serve` under
+        # systemd --user in some setups) — stop/remove that too.
+        systemctl --user stop ollama 2>/dev/null || true
+        systemctl --user disable ollama 2>/dev/null || true
+        rm -f "$HOME/.config/systemd/user/ollama.service" 2>/dev/null || true
 
         info "Removing Ollama binary..."
         sudo rm -f /usr/local/bin/ollama
 
         info "Removing Ollama models and data..."
-        rm -rf "$HOME/.ollama"
-        sudo rm -rf /usr/share/ollama
+        # Honor a custom OLLAMA_MODELS location if set. This is an
+        # explicit, user-set path — delete it directly (guarded only
+        # against empty/root, since it may live outside $HOME).
+        if [ -n "${OLLAMA_MODELS:-}" ] && [ "$OLLAMA_MODELS" != "/" ]; then
+            rm -rf "$OLLAMA_MODELS"
+        fi
+        safe_rm_rf "$HOME/.ollama"
+        safe_rm_rf "/usr/share/ollama" sudo
         sudo rm -f /etc/systemd/system/ollama.service
         sudo systemctl daemon-reload
 
@@ -199,7 +237,7 @@ if [[ "$KEEP_CONFIG" =~ ^[Yy]$ ]] && [ -n "$CONFIG_BACKUP" ] && [ -f "$CONFIG_BA
 echo -e "  ${BOLD}Config backup:${RESET}  $CONFIG_BACKUP"
 fi
 if [[ "$KEEP_MEMORY" =~ ^[Yy]$ ]] && [ -n "$MEMORY_BACKUP" ] && [ -d "$MEMORY_BACKUP" ]; then
-echo -e "  ${BOLD}Bot data backup:${RESET}  $MEMORY_BACKUP/ (memory.db, bot_state.pkl)"
+echo -e "  ${BOLD}Bot data backup:${RESET}  $MEMORY_BACKUP/ (memory.db, bot_state.json)"
 fi
 echo -e "  ${CYAN}To reinstall anytime:${RESET}"
 echo -e "  bash <(curl -fsSL https://raw.githubusercontent.com/a-sunny/teleport2pi/main/install.sh)"

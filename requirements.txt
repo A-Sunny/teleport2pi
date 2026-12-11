@@ -1,14 +1,17 @@
 # TelePort2PI — Python Dependencies
 # Install with: pip install -r requirements.txt
+# requirements.lock (hash-pinned) is the reproducible install source;
+# this file is the human-edited constraint list it is compiled from.
 
-# Telegram bot framework
-python-telegram-bot==21.6
+# Telegram bot framework (22.x: current line, security fixes included)
+python-telegram-bot>=22.0,<23.0
 
 # HTTP client for Ollama REST API
-requests==2.32.3
+requests>=2.32,<3.0
 
 # Web search metasearch (Bing/Brave/DuckDuckGo) — used by the web_search tool
-ddgs>=9.0
+# Bounded above: an unbounded floor silently absorbs breaking API changes.
+ddgs>=9.0,<10.0
 
 # Optional: for .env file support (alternative to config.py)
-# python-dotenv==1.0.1
+# python-dotenv>=1.0,<2.0

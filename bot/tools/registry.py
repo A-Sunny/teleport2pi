@@ -12,6 +12,7 @@ Design principles:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from dataclasses import dataclass, field
@@ -237,16 +238,22 @@ class ToolRegistry:
             user_id, name, safe_args,
         )
 
+        # ── Argument filtering ──────────────────────────────────────
+        # Arguments are model-controlled: unexpected keys would raise
+        # TypeError inside the handler call. Keep only what the handler
+        # actually accepts (unless it takes **kwargs).
+        call_args = _filter_args_for_handler(tool.handler, arguments)
+
         # ── Execute ─────────────────────────────────────────────────
         try:
             if asyncio.iscoroutinefunction(tool.handler):
                 result = await asyncio.wait_for(
-                    tool.handler(**arguments),
+                    tool.handler(**call_args),
                     timeout=tool.timeout,
                 )
             else:
                 result = await asyncio.wait_for(
-                    asyncio.to_thread(tool.handler, **arguments),
+                    asyncio.to_thread(tool.handler, **call_args),
                     timeout=tool.timeout,
                 )
         except asyncio.TimeoutError:
@@ -286,6 +293,28 @@ class ToolRegistry:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+def _filter_args_for_handler(handler, arguments: dict) -> dict:
+    """Keep only arguments *handler* accepts; pass through for **kwargs.
+
+    Model-supplied argument dicts routinely carry extra keys; splatting
+    them raw makes every such call die with a handler TypeError.
+    """
+    try:
+        parameters = inspect.signature(handler).parameters
+    except (TypeError, ValueError):
+        return dict(arguments)
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
+        return dict(arguments)
+    allowed = {
+        name for name, p in parameters.items()
+        if p.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    }
+    return {k: v for k, v in arguments.items() if k in allowed}
+
 
 def _sanitize_args_for_log(args: dict) -> dict:
     """Remove potentially sensitive argument values from log output."""
