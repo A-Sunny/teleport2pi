@@ -9,6 +9,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
 
+import state
 from ollama_client import OllamaClient, OllamaConnectionError, OllamaTimeoutError
 from auth import authorized_only
 
@@ -35,7 +36,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 @authorized_only
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /help — list all commands."""
-    _agent_enabled = bool(context.bot_data.get("agent_enabled", False))
+    _agent_enabled = bool(state.agent_enabled)
 
     text = (
         "🤖 *TelePort2PI — Command Reference*\n\n"
@@ -94,8 +95,8 @@ async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 @authorized_only
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /status — show Ollama availability and current model."""
-    ollama: OllamaClient = context.bot_data["ollama"]
-    current_model = context.user_data.get("model", context.bot_data["default_model"])
+    ollama: OllamaClient = state.get_ollama()
+    current_model = context.user_data.get("model", state.default_model())
 
     if await asyncio.to_thread(ollama.is_available):
         try:
@@ -112,10 +113,8 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     history_len = len(context.user_data.get("history", []))
 
     # Agent info
-    registry = context.bot_data.get("tool_registry")
-    agent_mode_on = context.user_data.get(
-        "agent_mode", context.bot_data.get("agent_enabled", False)
-    )
+    registry = state.get_tool_registry()
+    agent_mode_on = context.user_data.get("agent_mode", state.agent_enabled)
     agent_str = ""
     if registry is not None:
         tool_count = len(registry.list_enabled())
@@ -141,7 +140,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 @authorized_only
 async def cmd_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /model — show currently active model."""
-    current = context.user_data.get("model", context.bot_data["default_model"])
+    current = context.user_data.get("model", state.default_model())
     await update.message.reply_text(
         f"🧠 Current model: `{current}`\n\nUse /models to see all available models.",
         parse_mode=ParseMode.MARKDOWN,
@@ -151,8 +150,8 @@ async def cmd_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 @authorized_only
 async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /models — list all models available in Ollama."""
-    ollama: OllamaClient = context.bot_data["ollama"]
-    current = context.user_data.get("model", context.bot_data["default_model"])
+    ollama: OllamaClient = state.get_ollama()
+    current = context.user_data.get("model", state.default_model())
 
     try:
         models = await asyncio.to_thread(ollama.list_models)
@@ -196,7 +195,7 @@ async def cmd_setmodel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     model_name = context.args[0].strip()
-    ollama: OllamaClient = context.bot_data["ollama"]
+    ollama: OllamaClient = state.get_ollama()
 
     try:
         exists = await asyncio.to_thread(ollama.model_exists, model_name)
@@ -311,9 +310,9 @@ async def _run_single_prompt(
     Send a one-off prompt to Ollama (no conversation history).
     Shows a typing indicator while waiting.
     """
-    ollama: OllamaClient = context.bot_data["ollama"]
-    model = context.user_data.get("model", context.bot_data["default_model"])
-    system_prompt = context.bot_data.get("system_prompt", "")
+    ollama: OllamaClient = state.get_ollama()
+    model = context.user_data.get("model", state.default_model())
+    system_prompt = state.system_prompt()
 
     await update.message.chat.send_action("typing")
 

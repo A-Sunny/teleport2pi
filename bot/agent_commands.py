@@ -19,6 +19,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
 
+import state
 from auth import authorized_only
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 @authorized_only
 async def cmd_agent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Enable agent mode for the current user session."""
-    registry = context.bot_data.get("tool_registry")
+    registry = state.get_tool_registry()
     if registry is None:
         await update.message.reply_text(
             "⚙️ Agent mode is not available. "
@@ -91,7 +92,7 @@ async def cmd_normal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 @authorized_only
 async def cmd_tools(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show all available and enabled tools."""
-    registry = context.bot_data.get("tool_registry")
+    registry = state.get_tool_registry()
     if registry is None:
         await update.message.reply_text(
             "⚙️ Tool system not available. Agent mode is disabled."
@@ -128,9 +129,7 @@ async def cmd_tools(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         lines.append("")
 
     lines.append("_🔒 = requires confirmation_")
-    agent_on = context.user_data.get(
-        "agent_mode", context.bot_data.get("agent_enabled", False)
-    )
+    agent_on = context.user_data.get("agent_mode", state.agent_enabled)
     if not agent_on:
         lines.append("\n_Use /agent to enable agent mode._")
 
@@ -144,7 +143,7 @@ async def cmd_tools(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 @authorized_only
 async def cmd_skills(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """List all available skills."""
-    skill_manager = context.bot_data.get("skill_manager")
+    skill_manager = state.get_skill_manager()
     if skill_manager is None:
         await update.message.reply_text("⚙️ Skill system not available.")
         return
@@ -178,7 +177,7 @@ async def cmd_skills(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 @authorized_only
 async def cmd_skill(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show the description and metadata of a specific skill."""
-    skill_manager = context.bot_data.get("skill_manager")
+    skill_manager = state.get_skill_manager()
     if skill_manager is None:
         await update.message.reply_text("⚙️ Skill system not available.")
         return
@@ -265,7 +264,7 @@ async def handle_confirmation_callback(
     _, op_id, approved_str = parts
     approved = approved_str == "1"
 
-    agent = context.bot_data.get("agent")
+    agent = state.get_agent()
     if agent is None:
         await query.edit_message_text("⚙️ Agent not available.")
         return

@@ -32,14 +32,19 @@ def is_authorized(user_id: Optional[int], allowed_user_ids: Optional[Iterable[in
 
 
 def _get_allowed_ids(context) -> Optional[list]:
-    """Whitelist from bot_data, falling back to the unified config loader."""
+    """Whitelist from process state (services never live in bot_data)."""
+    try:
+        import state
+
+        ids = state.allowed_user_ids()
+        if ids is not None:
+            return ids
+    except Exception:
+        pass
+    # Test/dev fallback: bot_data may still carry it in unit tests
     allowed = context.bot_data.get("allowed_user_ids") if context is not None else None
     if allowed is not None:
         return allowed
-    # bot_data["config"] holds the TelePortConfig when wired in main()
-    cfg = context.bot_data.get("config") if context is not None else None
-    if cfg is not None:
-        return getattr(cfg, "ALLOWED_USER_IDS", None)
     try:
         from config import get_config
 

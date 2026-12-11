@@ -9,6 +9,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
 
+import state
 from auth import authorized_only
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ logger = logging.getLogger(__name__)
 @authorized_only
 async def cmd_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/memory — list all stored memories for this user."""
-    memory = context.bot_data.get("memory")
+    memory = state.get_memory()
     if memory is None:
         await update.message.reply_text("❌ Memory system is not initialized.")
         return
@@ -42,7 +43,7 @@ async def cmd_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 @authorized_only
 async def cmd_remember(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/remember <text> — manually save a memory."""
-    memory = context.bot_data.get("memory")
+    memory = state.get_memory()
     if memory is None:
         await update.message.reply_text("❌ Memory system is not initialized.")
         return
@@ -67,7 +68,7 @@ async def cmd_remember(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 @authorized_only
 async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/forget <text> — delete any memory containing the given text."""
-    memory = context.bot_data.get("memory")
+    memory = state.get_memory()
     if memory is None:
         await update.message.reply_text("❌ Memory system is not initialized.")
         return
@@ -99,7 +100,7 @@ async def cmd_forget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 @authorized_only
 async def cmd_clear_memory(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/clear_memory — wipe all memories for this user."""
-    memory = context.bot_data.get("memory")
+    memory = state.get_memory()
     if memory is None:
         await update.message.reply_text("❌ Memory system is not initialized.")
         return

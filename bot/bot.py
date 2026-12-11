@@ -169,7 +169,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     # ── Memory: detect explicit save intent ──────────────────
     # (sync disk/HTTP work offloaded so the event loop never blocks)
-    memory: MemoryManager = context.bot_data.get("memory")
+    import state
+
+    memory: MemoryManager = state.get_memory()
     if memory:
         memory_text = memory.detect_memory_intent(user_text)
         if memory_text:
@@ -202,7 +204,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     await update.message.chat.send_action("typing")
 
-    ollama: OllamaClient = context.bot_data["ollama"]
+    ollama: OllamaClient = state.get_ollama()
 
     # ── Agent mode ──────────────────────────────────────────
     agent_enabled = config.AGENT_ENABLED
@@ -266,7 +268,9 @@ async def _handle_agent_message(
     from agent import Agent
     from agent_commands import make_confirmation_keyboard
 
-    agent: Agent = context.bot_data.get("agent")
+    import state
+
+    agent: Agent = state.get_agent()
     if agent is None:
         await update.message.reply_text("⚙️ Agent not initialized. Restart the bot.")
         return
@@ -427,11 +431,29 @@ def main() -> None:
     )
     logger.info("🧠 Memory system initialized at %s", os.path.abspath(memory_path))
 
-    # Persist per-user state (history/model/agent-mode) across restarts.
+    # Services live in module state, NOT bot_data: with persistence on,
+    # PTB replaces bot_data with the loaded pickle at initialize() and
+    # deepcopies+pickles it every cycle (wiping/unpicklable objects).
+    import state
+
+    state.config = config
+    state.ollama = ollama
+    state.memory = memory
+    state.agent_enabled = bool(config.AGENT_ENABLED)
+
+    # Persist per-user state only (history/model/agent-mode/last_active).
+    # bot_data/chat_data/callback_data are explicitly NOT stored.
+    from telegram.ext import PersistenceInput
+
     _project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     _persistence_path = os.path.join(_project_root, "data", "bot_state.pkl")
     os.makedirs(os.path.dirname(_persistence_path), exist_ok=True)
-    persistence = PicklePersistence(filepath=_persistence_path)
+    persistence = PicklePersistence(
+        filepath=_persistence_path,
+        store_data=PersistenceInput(
+            bot_data=False, chat_data=False, user_data=True, callback_data=False
+        ),
+    )
 
     app = (
         Application.builder()
@@ -440,18 +462,8 @@ def main() -> None:
         .build()
     )
 
-    # Shared objects
-    app.bot_data["allowed_user_ids"] = list(config.ALLOWED_USER_IDS or [])
-    app.bot_data["ollama"] = ollama
-    app.bot_data["memory"] = memory
-    app.bot_data["default_model"] = config.DEFAULT_MODEL
-    app.bot_data["system_prompt"] = config.SYSTEM_PROMPT
-    app.bot_data["config"] = config
-
     # ── Agent setup (only if AGENT_ENABLED = True) ──────────
-    agent_enabled = config.AGENT_ENABLED
-    app.bot_data["agent_enabled"] = bool(agent_enabled)
-    if agent_enabled:
+    if config.AGENT_ENABLED:
         _setup_agent(app, ollama, config)
 
     # ── Existing command handlers ────────────────────────────
@@ -593,10 +605,12 @@ def _setup_agent(app, ollama, config) -> None:
         tool_timeout=tool_timeout,
     )
 
-    # Store in bot_data
-    app.bot_data["agent"] = agent
-    app.bot_data["tool_registry"] = registry
-    app.bot_data["skill_manager"] = skill_manager
+    # Store in process state (NOT bot_data — persistence wipes/pickles it)
+    import state
+
+    state.agent = agent
+    state.tool_registry = registry
+    state.skill_manager = skill_manager
 
     enabled_count = len(registry.list_enabled())
     skill_count = len(skill_manager.list_skills())

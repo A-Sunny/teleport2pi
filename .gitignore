@@ -223,3 +223,6 @@ update.log
 tests/
 htmlcov/
 .coverage*
+
+# Local Command Code state
+.commandcode/taste/
