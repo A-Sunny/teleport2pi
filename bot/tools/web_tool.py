@@ -2,7 +2,7 @@
 TelePort2PI — Web Tools
 Provides: web_search, fetch_url
 
-Disabled by default. Set WEB_SEARCH_ENABLED = True in config to enable.
+Enabled by default (WEB_SEARCH_ENABLED = True); otherwise set it to False.
 fetch_url refuses loopback, private, link-local and reserved IPs
 (SSRF protection): the agent must never reach Ollama, the router, or
 other LAN services. Redirects are followed manually and re-validated.

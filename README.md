@@ -185,7 +185,7 @@ MAX_TOOL_OUTPUT = 20000       # Max chars from any tool
 SHELL_TOOL_ENABLED = False    # HIGH RISK — enable manually
 PYTHON_TOOL_ENABLED = False   # HIGH RISK — enable manually
 GIT_TOOLS_ENABLED = True      # git_status, git_diff, git_log, git_commit
-WEB_SEARCH_ENABLED = False    # web_search, fetch_url
+WEB_SEARCH_ENABLED = True     # web_search, fetch_url (enabled by default)
 
 SKILLS_DIR = "skills"         # Skill directory
 ```

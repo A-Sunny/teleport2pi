@@ -76,6 +76,11 @@ fi
 # ── Step 2: Remove installation directory ─────────────────────
 header "Step 2/3 — Removing installation files"
 
+KEEP_CONFIG=N
+KEEP_MEMORY=N
+CONFIG_BACKUP=""
+MEMORY_BACKUP=""
+
 if [ -d "$INSTALL_DIR" ]; then
     # Ask about config separately — user might want to keep their token/settings
     echo ""
@@ -88,17 +93,32 @@ if [ -d "$INSTALL_DIR" ]; then
         info "Config backed up to: $CONFIG_BACKUP"
     fi
 
-    # Ask about memory backup
-    MEMORY_FILE="$INSTALL_DIR/data/memory.json"
-    if [ -f "$MEMORY_FILE" ]; then
+    # Bot data (memories + sessions) lives in data/: memory.db (SQLite),
+    # bot_state.pkl (persisted sessions), legacy memory.json.
+    # Back up ALL of it — the old script only looked for memory.json and
+    # would have silently destroyed the SQLite store.
+    DATA_DIR="$INSTALL_DIR/data"
+    HAVE_DATA=0
+    for f in memory.db bot_state.pkl memory.json; do
+        [ -f "$DATA_DIR/$f" ] && HAVE_DATA=1
+    done
+    if [ "$HAVE_DATA" -eq 1 ]; then
         echo ""
-        read -p "  Keep your memory data (stored memories)? [Y/n]: " KEEP_MEMORY
-        KEEP_MEMORY=${KEEP_MEMORY:-Y}
+        # Explicit permission required: default is NO. Nothing is copied
+        # (and the originals are about to be deleted with the install dir)
+        # unless the user types yes.
+        read -p "  Back up your bot data (memories + sessions) to ~/teleport2pi_data_backup before removing? [y/N]: " KEEP_MEMORY
+        KEEP_MEMORY=${KEEP_MEMORY:-N}
 
         if [[ "$KEEP_MEMORY" =~ ^[Yy]$ ]]; then
-            MEMORY_BACKUP="$HOME/teleport2pi_memory_backup.json"
-            cp "$MEMORY_FILE" "$MEMORY_BACKUP"
-            info "Memory backed up to: $MEMORY_BACKUP"
+            MEMORY_BACKUP="$HOME/teleport2pi_data_backup"
+            mkdir -p "$MEMORY_BACKUP"
+            for f in memory.db bot_state.pkl memory.json memory.json.migrated; do
+                [ -f "$DATA_DIR/$f" ] && cp "$DATA_DIR/$f" "$MEMORY_BACKUP/"
+            done
+            info "Bot data backed up to: $MEMORY_BACKUP/"
+        else
+            warn "No backup taken — bot data will be PERMANENTLY deleted with the install dir."
         fi
     fi
 
@@ -107,6 +127,39 @@ if [ -d "$INSTALL_DIR" ]; then
 else
     warn "Installation directory not found: $INSTALL_DIR"
 fi
+
+# ── Step 2b: Write workspace & update backups ─────────────────
+# ~/Documents/Teleport2PI is created outside the install dir (agent
+# write sandbox) — the old script never cleaned it up and stranded it.
+WORKSPACE_DIR="$HOME/Documents/Teleport2PI"
+if [ -d "$WORKSPACE_DIR" ]; then
+    echo ""
+    read -p "  Remove the agent workspace $WORKSPACE_DIR (files the agent wrote)? [y/N]: " REMOVE_WS
+    REMOVE_WS=${REMOVE_WS:-N}
+    if [[ "$REMOVE_WS" =~ ^[Yy]$ ]]; then
+        rm -rf "$WORKSPACE_DIR"
+        success "Removed $WORKSPACE_DIR"
+    else
+        info "Workspace kept at $WORKSPACE_DIR"
+    fi
+fi
+
+# update.sh leaves ~/teleport2pi_backup_<timestamp> dirs behind
+for d in "$HOME"/teleport2pi_backup_*; do
+    [ -d "$d" ] || continue
+    echo ""
+    read -p "  Remove old update backup $d? [y/N]: " REMOVE_BK
+    REMOVE_BK=${REMOVE_BK:-N}
+    if [[ "$REMOVE_BK" =~ ^[Yy]$ ]]; then
+        rm -rf "$d"
+        success "Removed $d"
+    else
+        info "Kept $d"
+    fi
+done
+
+# Stale temp backup from install.sh updates
+rm -f /tmp/teleport2pi_memory_backup.json
 
 # ── Step 3: Optional — remove Ollama ──────────────────────────
 header "Step 3/3 — Ollama (optional)"
@@ -144,11 +197,11 @@ echo -e "${BOLD}${GREEN}━━━━━━━━━━━━━━━━━━�
 echo -e "${GREEN}  TelePort2PI has been uninstalled.${RESET}"
 echo -e "${BOLD}${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}"
 echo ""
-if [[ "$KEEP_CONFIG" =~ ^[Yy]$ ]] && [ -f "$HOME/teleport2pi_config_backup.py" ]; then
-echo -e "  ${BOLD}Config backup:${RESET}  $HOME/teleport2pi_config_backup.py"
+if [[ "$KEEP_CONFIG" =~ ^[Yy]$ ]] && [ -n "$CONFIG_BACKUP" ] && [ -f "$CONFIG_BACKUP" ]; then
+echo -e "  ${BOLD}Config backup:${RESET}  $CONFIG_BACKUP"
 fi
-if [[ "${KEEP_MEMORY:-N}" =~ ^[Yy]$ ]] && [ -f "$HOME/teleport2pi_memory_backup.json" ]; then
-echo -e "  ${BOLD}Memory backup:${RESET}  $HOME/teleport2pi_memory_backup.json"
+if [[ "$KEEP_MEMORY" =~ ^[Yy]$ ]] && [ -n "$MEMORY_BACKUP" ] && [ -d "$MEMORY_BACKUP" ]; then
+echo -e "  ${BOLD}Bot data backup:${RESET}  $MEMORY_BACKUP/ (memory.db, bot_state.pkl)"
 fi
 echo -e "  ${CYAN}To reinstall anytime:${RESET}"
 echo -e "  bash <(curl -fsSL https://raw.githubusercontent.com/a-sunny/teleport2pi/main/install.sh)"

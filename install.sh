@@ -286,7 +286,7 @@ if [ "$AGENT_ENABLED_VAL" = "true" ]; then
     GIT_ENABLED_VAL=$(ask_yn "Enable git tools (status/diff/log/commit)?" Y)
     set_config_bool GIT_TOOLS_ENABLED "$GIT_ENABLED_VAL"
 
-    WEB_ENABLED_VAL=$(ask_yn "Enable web search & URL fetch tools?" N)
+    WEB_ENABLED_VAL=$(ask_yn "Enable web search & URL fetch tools?" Y)
     set_config_bool WEB_SEARCH_ENABLED "$WEB_ENABLED_VAL"
 
     # Workspace (write sandbox): agent may read anywhere, writes only here
@@ -311,12 +311,13 @@ elif command -v sysctl >/dev/null 2>&1; then
     RAM_GB=$(( RAM_BYTES / 1024 / 1024 / 1024 ))
 fi
 
-# Recommended: MiniCPM5 (688MB, 128K context, fast on Pi-class hardware).
-# On small-RAM devices still use it but with a smaller context window.
-RECOMMENDED_MODEL="openbmb/minicpm5:latest"
+# Recommended: MiniCPM5. 8GB boards get the higher-quality q8_0 quant
+# (1.2GB, 128K context); smaller boards get :latest (688MB) with 32K context.
 if [ "$RAM_GB" -ge 7 ]; then
+    RECOMMENDED_MODEL="openbmb/minicpm5:q8_0"
     RECOMMENDED_CONTEXT=131072
 else
+    RECOMMENDED_MODEL="openbmb/minicpm5:latest"
     RECOMMENDED_CONTEXT=32768
 fi
 info "Detected RAM: ~${RAM_GB} GB → recommended model: $RECOMMENDED_MODEL (context ${RECOMMENDED_CONTEXT})"

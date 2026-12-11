@@ -48,7 +48,7 @@ _DEFAULTS: dict = {
     "SHELL_TOOL_ENABLED": False,
     "PYTHON_TOOL_ENABLED": False,
     "GIT_TOOLS_ENABLED": True,
-    "WEB_SEARCH_ENABLED": False,
+    "WEB_SEARCH_ENABLED": True,
     "SKILLS_DIR": "skills",
 }
 

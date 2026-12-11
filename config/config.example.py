@@ -121,8 +121,8 @@ PYTHON_TOOL_ENABLED = False
 GIT_TOOLS_ENABLED = True
 
 # Web search and URL fetch tools (ddgs metasearch, no API key required).
-# Fetched URLs are restricted to public IPs (SSRF protection).
-WEB_SEARCH_ENABLED = False
+# Enabled by default; fetched URLs are restricted to public IPs (SSRF protection).
+WEB_SEARCH_ENABLED = True
 
 # ----------------------------------------------------------
 # Skills
