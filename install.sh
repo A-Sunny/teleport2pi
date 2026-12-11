@@ -44,6 +44,95 @@ INSTALL_DIR="$HOME/teleport2pi"
 REPO_URL="https://github.com/a-sunny/teleport2pi.git"
 VENV_DIR="$INSTALL_DIR/.venv"
 
+# ── Config writer ─────────────────────────────────────────────
+# Safely set `NAME = <value>` in config/config.py. Values are passed via
+# the environment and rendered with repr(), never interpolated into the
+# python -c string — so quotes/colons/backslashes in user input can't
+# break out. Usage: set_config KEY "value" | set_config_bool KEY true
+set_config() {
+    local key="$1" value="$2"
+    CONFIG_KEY="$key" CONFIG_VALUE="$value" CONFIG_FILE="$CONFIG_FILE" python3 -c '
+import os, re
+path, key, value = os.environ["CONFIG_FILE"], os.environ["CONFIG_KEY"], os.environ["CONFIG_VALUE"]
+with open(path) as f:
+    content = f.read()
+pattern = rf"(?m)^{re.escape(key)}\s*=.*$"
+replacement = f"{key} = {value!r}"
+if re.search(pattern, content):
+    content = re.sub(pattern, replacement, content, count=1)
+else:
+    content += f"\n{replacement}\n"
+with open(path, "w") as f:
+    f.write(content)
+'
+}
+
+set_config_bool() {
+    local key="$1" value="$2"
+    CONFIG_KEY="$key" CONFIG_VALUE="$value" CONFIG_FILE="$CONFIG_FILE" python3 -c '
+import os, re
+path, key = os.environ["CONFIG_FILE"], os.environ["CONFIG_KEY"]
+value = os.environ["CONFIG_VALUE"].lower() == "true"
+with open(path) as f:
+    content = f.read()
+pattern = rf"(?m)^{re.escape(key)}\s*=.*$"
+replacement = f"{key} = {value}"
+if re.search(pattern, content):
+    content = re.sub(pattern, replacement, content, count=1)
+else:
+    content += f"\n{replacement}\n"
+with open(path, "w") as f:
+    f.write(content)
+'
+    success "$key = $value"
+}
+
+set_config_int() {
+    local key="$1" value="$2"
+    CONFIG_KEY="$key" CONFIG_VALUE="$value" CONFIG_FILE="$CONFIG_FILE" python3 -c '
+import os, re
+path, key = os.environ["CONFIG_FILE"], os.environ["CONFIG_KEY"]
+value = int(os.environ["CONFIG_VALUE"])
+with open(path) as f:
+    content = f.read()
+pattern = rf"(?m)^{re.escape(key)}\s*=.*$"
+replacement = f"{key} = {value}"
+if re.search(pattern, content):
+    content = re.sub(pattern, replacement, content, count=1)
+else:
+    content += f"\n{replacement}\n"
+with open(path, "w") as f:
+    f.write(content)
+'
+    success "$key = $value"
+}
+
+# Ask a yes/no question. $1=prompt, $2=default (Y or N). Echoes true/false.
+ask_yn() {
+    local prompt="$1" default="${2:-Y}" answer=""
+    while true; do
+        if [ "$default" = "Y" ]; then
+            read -p "  $prompt [Y/n]: " answer
+            answer=${answer:-Y}
+        else
+            read -p "  $prompt [y/N]: " answer
+            answer=${answer:-N}
+        fi
+        case "$answer" in
+            [Yy]*) echo "true"; return 0 ;;
+            [Nn]*) echo "false"; return 0 ;;
+            *) warn "Please answer Y or N." ;;
+        esac
+    done
+}
+
+# Ask for a value with a default. $1=prompt, $2=default. Echoes the answer.
+ask_value() {
+    local prompt="$1" default="$2" answer=""
+    read -p "  $prompt [$default]: " answer
+    echo "${answer:-$default}"
+}
+
 # ── Step 1: System check ──────────────────────────────────────
 header "Step 1/6 — Checking system requirements"
 
@@ -171,6 +260,53 @@ with open(path, "w") as f:
     f.write(c)
 '
 success "User ID saved"
+
+# ── Agent mode & defaults ─────────────────────────────────────
+echo ""
+echo -e "${BOLD}Agent mode & defaults:${RESET}"
+echo ""
+
+AGENT_ENABLED_VAL=$(ask_yn "Enable agent mode (tool calling)?" Y)
+set_config_bool AGENT_ENABLED "$AGENT_ENABLED_VAL"
+
+if [ "$AGENT_ENABLED_VAL" = "true" ]; then
+    echo ""
+    info "Agent options (press Enter to keep the recommended default):"
+    echo ""
+
+    # Workspace: empty = project root, the common case
+    read -p "  Workspace directory for file tools (empty = $INSTALL_DIR): " WORKSPACE_VAL
+    set_config WORKSPACE_DIR "${WORKSPACE_VAL:-}"
+
+    CONTEXT_VAL=$(ask_value "Ollama context size in tokens" "131072")
+    set_config_int OLLAMA_CONTEXT_SIZE "$CONTEXT_VAL"
+
+    TIMEOUT_VAL=$(ask_value "Ollama request timeout in seconds" "600")
+    set_config_int OLLAMA_REQUEST_TIMEOUT_SECONDS "$TIMEOUT_VAL"
+
+    ITER_VAL=$(ask_value "Max tool iterations per request" "10")
+    set_config_int MAX_TOOL_ITERATIONS "$ITER_VAL"
+
+    RATE_VAL=$(ask_value "Rate limit (messages per minute)" "10")
+    set_config_int RATE_LIMIT_PER_MINUTE "$RATE_VAL"
+
+    HISTORY_VAL=$(ask_value "Conversation history turns to keep" "10")
+    set_config_int MAX_HISTORY_TURNS "$HISTORY_VAL"
+
+    CONFIRM_VAL=$(ask_value "Confirmation timeout in seconds" "120")
+    set_config_int CONFIRMATION_TIMEOUT_SECONDS "$CONFIRM_VAL"
+
+    WEB_ENABLED_VAL=$(ask_yn "Enable web search & URL fetch tools?" N)
+    set_config_bool WEB_SEARCH_ENABLED "$WEB_ENABLED_VAL"
+
+    GIT_ENABLED_VAL=$(ask_yn "Enable git tools (status/diff/log/commit)?" Y)
+    set_config_bool GIT_TOOLS_ENABLED "$GIT_ENABLED_VAL"
+
+    echo ""
+    warn "Shell and Python execution tools are HIGH RISK (arbitrary code execution)."
+    warn "They stay disabled by default — enable later in config/config.py if needed:"
+    warn "  SHELL_TOOL_ENABLED / PYTHON_TOOL_ENABLED"
+fi
 fi  # end: fresh-install configuration prompts
 
 # ── Step 6: Ollama & Model ──────────────────────────────────── (fresh installs only)

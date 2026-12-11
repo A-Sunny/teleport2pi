@@ -148,6 +148,12 @@ class AgentLoop:
         # Whether this model has been confirmed to support tool calling
         # We probe on first call and cache the result.
         tools_available = bool(tools_schema)
+        tool_names = [t.get("function", {}).get("name", "?") for t in tools_schema]
+        tools_unsupported_by_model = False
+        logger.info(
+            "Agent tools available for user %s: %s",
+            user_id, ", ".join(tool_names) if tool_names else "(none — plain chat only)",
+        )
 
         while True:
             # ── Cancellation check ────────────────────────────────────────
@@ -204,12 +210,15 @@ class AgentLoop:
 
             except Exception as e:
                 if isinstance(e, OllamaToolError):
-                    # Model doesn't support tool calling — fall back to plain chat
+                    # Model doesn't support tool calling — fall back to
+                    # plain chat once, and tell the user why instead of
+                    # silently answering without tools.
                     logger.warning(
                         "Tool calling not supported by model %s — falling back to plain chat: %s",
                         model, e,
                     )
                     tools_available = False
+                    tools_unsupported_by_model = True
                     continue  # retry without tools
 
                 # Propagate other Ollama errors
@@ -217,6 +226,19 @@ class AgentLoop:
 
             # ── Plain response (no tool calls) ────────────────────────────
             if not tool_calls:
+                if tools_unsupported_by_model:
+                    note = (
+                        "\n\n_⚠️ Tool calling isn't supported by this model, "
+                        "so I answered without tools. Switch to a "
+                        "tool-capable model (e.g. `qwen2.5`, `llama3.1`) "
+                        "with `/setmodel` to enable web/file tools._"
+                    )
+                    content = (content + note).strip()
+                if not tools_schema and iterations == 0:
+                    logger.info(
+                        "Agent loop ran with no tools registered — plain chat only. "
+                        "Check AGENT_ENABLED and the tool switches in config/config.py."
+                    )
                 logger.info(
                     "Agent finished | user=%d | iterations=%d | duration=%.2fs",
                     user_id, iterations, time.monotonic() - start,

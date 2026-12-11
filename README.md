@@ -168,7 +168,7 @@ nano config/config.py
 TELEGRAM_BOT_TOKEN = "your-token"
 ALLOWED_USER_IDS = [123456789]
 OLLAMA_BASE_URL = "http://localhost:11434"
-DEFAULT_MODEL = "qwen2.5:1.5b"
+DEFAULT_MODEL = "openbmb/minicpm5:q4_K_M"
 RATE_LIMIT_PER_MINUTE = 10
 MAX_HISTORY_TURNS = 10
 ```
