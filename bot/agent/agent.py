@@ -24,6 +24,7 @@ AGENT_GUIDANCE = """
 ## Tool use guidelines
 - When you call web_search, summarize the findings in your own words for the user — do NOT paste the raw result list. Mention the key points, then list at most 3 of the most relevant source links.
 - When listing files or reading them, a bare name (e.g. "test.txt" or just "list_files") means "look in the workspace" — try the default workspace path first; only ask the user for a full path if the tool reports it wasn't found.
+- For weather: if the user didn't name a place (e.g. just "what's the weather?" or "weather today"), call the weather tool with an EMPTY location — it auto-detects this device's location. Never ask the user for a location in that case.
 - Keep answers concise and useful; cite links when summarizing web results.
 """
 

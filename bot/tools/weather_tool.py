@@ -6,6 +6,10 @@ Current conditions + a few days of forecast for a place, via Open-Meteo
 (free, no API key): geocoding.open-meteo.com for the place lookup and
 api.open-meteo.com for the forecast.
 
+When no location is given, the device's own location is estimated from
+its public IP (ip-api.com, cached for the bot's lifetime); if that fails,
+the hostname is used as a last-resort place guess.
+
 Registered SAFE (no confirmation) and always on when agent mode is on —
 no installer prompt, no config flag. Plain urllib, no new dependency.
 """
@@ -14,16 +18,23 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
 _GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 _FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+_IP_LOCATION_URL = "http://ip-api.com/json/?fields=status,country,regionName,city,lat,lon,timezone"
 _USER_AGENT = "TelePort2PI/2.0 (weather tool)"
+
+# Cache the (slow-changing) IP-based location for the bot's lifetime.
+_cached_ip_location: Optional[dict] = None
+_ip_location_resolved = False
 
 # WMO weather codes (subset) → human description (Open-Meteo docs)
 _WMO_CODES = {
@@ -81,35 +92,107 @@ def _fmt_place(place: dict) -> str:
     return ", ".join(out)
 
 
+def _detect_device_location(timeout: int) -> Optional[dict]:
+    """Estimate this device's location from its public IP (ip-api.com).
+
+    Returns {latitude, longitude, name, timezone} or None. Cached after
+    the first successful lookup (the answer barely changes). No API key.
+    """
+    global _cached_ip_location, _ip_location_resolved
+    if _ip_location_resolved:
+        return _cached_ip_location
+    _ip_location_resolved = True
+    try:
+        data = _get_json(_IP_LOCATION_URL, timeout)
+        if data.get("status") == "success" and data.get("lat") is not None and data.get("lon") is not None:
+            name = ", ".join(
+                p for p in [data.get("city"), data.get("regionName"), data.get("country")] if p
+            ) or "current location"
+            _cached_ip_location = {
+                "latitude": data.get("lat"),
+                "longitude": data.get("lon"),
+                "name": name,
+                "timezone": data.get("timezone") or "UTC",
+            }
+            logger.info("Device location (by IP): %s", _cached_ip_location)
+    except Exception as e:
+        logger.debug("IP-based location detection failed: %s", e)
+    return _cached_ip_location
+
+
+def _hostname_place_guess() -> Optional[str]:
+    """Best-effort place name from the device hostname (last resort)."""
+    try:
+        host = socket.gethostname() or ""
+    except Exception:
+        return None
+    host = host.strip().rstrip(".")
+    if not host or host.lower() in ("raspberrypi", "localhost"):
+        return None
+    # e.g. "Alfas-MacBook-Pro.local" → "Alfas" is a guess, not a place;
+    # only trust multi-word hostnames that look place-like.
+    guess = host.split(".")[0].replace("-", " ").replace("_", " ").strip()
+    return guess.title() if len(guess) >= 3 else None
+
+
 def make_weather_tools(timeout: int = 15) -> dict:
     """Return weather handler."""
 
-    def weather(location: str, days: int = 3) -> dict:
-        """Current weather + forecast for *location* (city/place name)."""
+    def weather(location: str = "", days: int = 3) -> dict:
+        """Current weather + forecast. Empty location → device location."""
         location = (location or "").strip()
-        if not location:
-            return {"success": False, "error": "location is required (e.g. 'Tokyo' or 'Paris, France')."}
-
         days = max(1, min(int(days or 3), 7))
 
         try:
-            # 1) Geocode the place name → lat/lon
-            geo_url = _GEOCODING_URL + "?" + urllib.parse.urlencode(
-                {"name": location, "count": 1, "language": "en", "format": "json"}
-            )
-            geo = _get_json(geo_url, timeout)
-            results = geo.get("results") or []
-            if not results:
-                return {
-                    "success": False,
-                    "error": f"Couldn't find a place matching '{location}'. Try a city name like 'Tokyo' or 'Paris, France'.",
-                }
-            place = results[0]
-            lat, lon = place.get("latitude"), place.get("longitude")
-            if lat is None or lon is None:
-                return {"success": False, "error": f"No coordinates found for '{location}'."}
-            place_name = _fmt_place(place)
-            tz_name = place.get("timezone") or "UTC"
+            lat = lon = None
+            place_name = tz_name = None
+
+            if location:
+                # 1) Geocode the place name → lat/lon
+                geo_url = _GEOCODING_URL + "?" + urllib.parse.urlencode(
+                    {"name": location, "count": 1, "language": "en", "format": "json"}
+                )
+                geo = _get_json(geo_url, timeout)
+                results = geo.get("results") or []
+                if not results:
+                    return {
+                        "success": False,
+                        "error": f"Couldn't find a place matching '{location}'. Try a city name like 'Tokyo' or 'Paris, France'.",
+                    }
+                place = results[0]
+                lat, lon = place.get("latitude"), place.get("longitude")
+                if lat is None or lon is None:
+                    return {"success": False, "error": f"No coordinates found for '{location}'."}
+                place_name = _fmt_place(place)
+                tz_name = place.get("timezone") or "UTC"
+            else:
+                # No location given → this device's own location (by public IP).
+                detected = _detect_device_location(timeout)
+                if detected:
+                    lat, lon = detected["latitude"], detected["longitude"]
+                    place_name = detected["name"]
+                    tz_name = detected["timezone"]
+                else:
+                    guess = _hostname_place_guess()
+                    if guess:
+                        geo_url = _GEOCODING_URL + "?" + urllib.parse.urlencode(
+                            {"name": guess, "count": 1, "language": "en", "format": "json"}
+                        )
+                        geo = _get_json(geo_url, timeout)
+                        results = geo.get("results") or []
+                        if results:
+                            place = results[0]
+                            lat, lon = place.get("latitude"), place.get("longitude")
+                            place_name = _fmt_place(place)
+                            tz_name = place.get("timezone") or "UTC"
+                    if lat is None:
+                        return {
+                            "success": False,
+                            "error": (
+                                "Couldn't determine this device's location from its IP address. "
+                                "Please tell me a place name like 'Tokyo' or 'Paris, France'."
+                            ),
+                        }
 
             # 2) Forecast for those coordinates
             params = {
@@ -127,7 +210,7 @@ def make_weather_tools(timeout: int = 15) -> dict:
         except urllib.error.URLError as e:
             return {"success": False, "error": f"Weather service unreachable: {e.reason}"}
         except Exception as e:
-            logger.warning("weather tool failed for %r: %s", location, e)
+            logger.warning("weather tool failed for location=%r: %s", location or "(device)", e)
             return {"success": False, "error": f"Weather lookup failed: {e}"}
 
         lines: list[str] = [f"Weather for {place_name} ({tz_name})"]
@@ -177,24 +260,27 @@ def register_weather_tools(registry, timeout: int = 15) -> None:
     registry.register(Tool(
         name="weather",
         description=(
-            "Get current weather and a short forecast for a place (city name). "
-            "Returns temperature, feels-like, humidity, wind, pressure and the "
-            "next few days (min/max, rain chance). Use when the user asks about "
-            "the weather in a city or place. Read-only; no API key needed."
+            "Get current weather and a short forecast. Pass a place name "
+            "(e.g. 'Tokyo'), or omit location entirely to use this device's "
+            "own location (detected from its public IP). Returns temperature, "
+            "feels-like, humidity, wind, pressure and the next few days "
+            "(min/max, rain chance). Use when the user asks about the weather "
+            "here, today, or in any city. Read-only; no API key needed."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "location": {
                     "type": "string",
-                    "description": "Place name, e.g. 'Tokyo', 'Paris, France', 'Mumbai'",
+                    "description": "Place name like 'Tokyo' or 'Paris, France'. "
+                                   "Omit/empty = this device's location (by IP).",
                 },
                 "days": {
                     "type": "integer",
                     "description": "Forecast days to include (1-7, default 3)",
                 },
             },
-            "required": ["location"],
+            "required": [],
         },
         handler=handlers["weather"],
         permission=PermissionLevel.SAFE,
