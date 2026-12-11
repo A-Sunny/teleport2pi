@@ -3,8 +3,6 @@ TelePort2PI — Main Bot
 Entry point: initializes the Telegram bot and wires up all handlers.
 
 Usage:
-    python -m bot.bot
-    or from project root:
     python bot/bot.py
 """
 
@@ -106,9 +104,10 @@ def _is_rate_limited(user_id: int) -> bool:
 # Auth Guard
 # ------------------------------------------------------------------
 def _is_authorized(user_id: int) -> bool:
-    if not config.ALLOWED_USER_IDS:
-        return True
-    return user_id in config.ALLOWED_USER_IDS
+    # Fail closed: an empty/missing whitelist authorizes nobody.
+    from auth import is_authorized
+
+    return is_authorized(user_id, getattr(config, "ALLOWED_USER_IDS", []))
 
 
 # ------------------------------------------------------------------
@@ -262,7 +261,10 @@ async def _handle_agent_message(
         except Exception:
             pass  # Ignore edit failures (e.g. message too old, same text)
 
-    # Confirmation callback: sends a new message with inline keyboard
+    # Confirmation callback: the agent loop calls this with the real op_id
+    # so the keyboard's callback_data can resolve the pending future.
+    # Each request gets its own callback bound to *this* update/chat —
+    # no monkey-patching of the shared ConfirmationManager.
     async def send_confirmation(op_id: str, description: str) -> None:
         keyboard = make_confirmation_keyboard(op_id)
         try:
@@ -275,32 +277,6 @@ async def _handle_agent_message(
             )
         except Exception as e:
             logger.warning("Failed to send confirmation message: %s", e)
-
-    # Monkey-patch: intercept confirmation requests to also send Telegram message
-    original_request = agent.confirmation_manager.request
-
-    async def patched_request(uid: int, description: str):
-        result_holder = []
-
-        async def _inner():
-            approved, op_id = await original_request(uid, description)
-            result_holder.append((approved, op_id))
-
-        # Send the keyboard message before awaiting confirmation
-        import uuid
-        op_id_preview = str(uuid.uuid4())[:8]
-        # We need the real op_id from the confirmation manager
-        # Use a wrapper: start the coroutine, intercept op_id after creation
-        coro = original_request(uid, description)
-        # We can't easily get op_id before awaiting, so send keyboard speculatively
-        # and resolve after. Instead, patch at a lower level.
-        approved, op_id = await coro
-        # Try to send notification (best-effort, op_id already resolved)
-        return approved, op_id
-
-    # Simpler approach: wrap status callback to trigger confirmation UI
-    # We patch the loop's confirm manager to emit Telegram messages
-    _patch_confirmation_to_send_telegram(agent, update, context, config)
 
     # Set up cancellation
     cancel_event = asyncio.Event()
@@ -315,6 +291,7 @@ async def _handle_agent_message(
             user_id=user_id,
             cancel_event=cancel_event,
             status_callback=update_status,
+            confirmation_callback=send_confirmation,
             active_skills=active_skills,
         )
     except OllamaConnectionError as e:
@@ -362,67 +339,6 @@ async def _handle_agent_message(
     )
 
 
-def _patch_confirmation_to_send_telegram(agent, update, context, config):
-    """
-    Wrap the ConfirmationManager.request() to automatically send a Telegram
-    confirmation keyboard before awaiting approval.
-    """
-    from agent_commands import make_confirmation_keyboard
-
-    original_request = agent.confirmation_manager.__class__.request
-    manager = agent.confirmation_manager
-
-    # Store reference to avoid re-patching
-    if getattr(manager, "_telegram_patched", False):
-        return
-    manager._telegram_patched = True
-
-    original_bound = manager.request
-
-    async def patched(uid: int, description: str):
-        import uuid
-        import asyncio as _asyncio
-        import time as _time
-
-        timeout = getattr(config, "CONFIRMATION_TIMEOUT_SECONDS", 60)
-        op_id = str(uuid.uuid4())[:8]
-
-        loop = _asyncio.get_event_loop()
-        future = loop.create_future()
-
-        from agent.confirmation import PendingConfirmation
-        manager._pending[op_id] = PendingConfirmation(
-            user_id=uid,
-            op_id=op_id,
-            description=description,
-            future=future,
-            expires_at=_time.time() + timeout,
-        )
-
-        keyboard = make_confirmation_keyboard(op_id)
-        try:
-            await update.message.reply_text(
-                f"⚠️ *Confirmation required*\n\n{description}\n\n"
-                f"_Expires in {timeout}s._",
-                parse_mode="Markdown",
-                reply_markup=keyboard,
-            )
-        except Exception as e:
-            logger.warning("Could not send confirmation keyboard: %s", e)
-
-        try:
-            approved = await _asyncio.wait_for(future, timeout=timeout)
-        except _asyncio.TimeoutError:
-            manager._pending.pop(op_id, None)
-            return False, op_id
-        finally:
-            manager._pending.pop(op_id, None)
-
-        return approved, op_id
-
-    manager.request = patched
-
-
 def _build_tool_summary(tool_calls: list[dict]) -> str:
     """Build a compact summary of tools used."""
     if not tool_calls:
@@ -456,6 +372,13 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 def main() -> None:
     logger.info("Starting TelePort2PI...")
 
+    if not getattr(config, "ALLOWED_USER_IDS", []):
+        logger.warning(
+            "⚠️  ALLOWED_USER_IDS is empty in config/config.py — "
+            "nobody is authorized and the bot will refuse all requests. "
+            'Add your Telegram user ID (e.g. ALLOWED_USER_IDS = [123456789]).'
+        )
+
     ollama = OllamaClient(
         base_url=config.OLLAMA_BASE_URL,
         default_model=config.DEFAULT_MODEL,
@@ -480,6 +403,7 @@ def main() -> None:
     app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
 
     # Shared objects
+    app.bot_data["allowed_user_ids"] = list(getattr(config, "ALLOWED_USER_IDS", []) or [])
     app.bot_data["ollama"] = ollama
     app.bot_data["memory"] = memory
     app.bot_data["default_model"] = config.DEFAULT_MODEL

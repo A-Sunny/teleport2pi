@@ -16,7 +16,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -48,20 +48,30 @@ class ConfirmationManager:
         self.timeout = timeout
         self._pending: dict[str, PendingConfirmation] = {}
 
-    async def request(self, user_id: int, description: str) -> tuple[bool, str]:
+    async def request(
+        self,
+        user_id: int,
+        description: str,
+        on_pending: Optional[Callable[[str, str], Awaitable[None]]] = None,
+    ) -> tuple[bool, str]:
         """
-        Create a confirmation request.
+        Create a confirmation request and wait for the user to resolve it.
+
+        Args:
+            user_id:     The only user allowed to approve/deny.
+            description: Human-readable description of the operation.
+            on_pending:  Optional async callback ``(op_id, description)``
+                invoked after the pending entry exists (and before waiting),
+                so the caller can render a confirmation UI embedding the
+                op_id in its callback_data.
 
         Returns:
             (approved: bool, op_id: str)
-            The caller should send a Telegram message with the op_id embedded
-            in the callback_data so the handler can resolve the future.
         """
         self._cleanup_expired()
 
         op_id = str(uuid.uuid4())[:8]
-        loop = asyncio.get_event_loop()
-        future: asyncio.Future = loop.create_future()
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
 
         self._pending[op_id] = PendingConfirmation(
             user_id=user_id,
@@ -72,6 +82,12 @@ class ConfirmationManager:
         )
 
         logger.info("Confirmation requested | user=%d | op=%s | %s", user_id, op_id, description[:80])
+
+        if on_pending is not None:
+            try:
+                await on_pending(op_id, description)
+            except Exception as e:
+                logger.warning("Confirmation UI callback failed: %s", e)
 
         try:
             approved = await asyncio.wait_for(future, timeout=self.timeout)

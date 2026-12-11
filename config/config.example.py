@@ -109,11 +109,11 @@ CONFIRMATION_TIMEOUT_SECONDS = 120
 # Shell tool (run_command): HIGH RISK — disabled by default.
 # Allows the model to run arbitrary shell commands in the workspace.
 # Enable only if you understand the security implications.
-SHELL_TOOL_ENABLED = True
+SHELL_TOOL_ENABLED = False
 
 # Python execution tool: HIGH RISK — disabled by default.
 # Executes Python code in a subprocess. Isolated but still powerful.
-PYTHON_TOOL_ENABLED = True
+PYTHON_TOOL_ENABLED = False
 
 # Git tools (git_status, git_diff, git_log, git_commit): safe by default.
 # Only available if the workspace is a git repository.
@@ -121,7 +121,8 @@ GIT_TOOLS_ENABLED = True
 
 # Web search and URL fetch tools.
 # Uses DuckDuckGo HTML (no API key required). No extra dependencies.
-WEB_SEARCH_ENABLED = True
+# Fetched URLs are restricted to public IPs (SSRF protection).
+WEB_SEARCH_ENABLED = False
 
 # ----------------------------------------------------------
 # Skills

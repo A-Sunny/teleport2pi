@@ -1,8 +1,9 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # TelePort2PI Updater Script
 # Updates the app without removing user data (config.py, data/memory.json, etc.)
 # Run as regular user: ./update.sh or bash update.sh
+# Pulls the branch currently checked out in INSTALL_DIR (falls back to main).
 
 set -e  # Exit on any error
 
@@ -126,7 +127,12 @@ fi
 # Update code
 log "Updating code from repository..."
 cd "$INSTALL_DIR"
-if ! git pull origin main; then
+UPDATE_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
+if [ -z "$UPDATE_BRANCH" ] || [ "$UPDATE_BRANCH" = "HEAD" ]; then
+    UPDATE_BRANCH="main"
+fi
+log "Pulling branch: $UPDATE_BRANCH"
+if ! git pull origin "$UPDATE_BRANCH"; then
     error_exit "Git pull failed. Check for conflicts or network issues."
 fi
 log "Code updated successfully."

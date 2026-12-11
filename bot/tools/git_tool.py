@@ -23,6 +23,9 @@ _GIT_ENV = {
     "GIT_COMMITTER_EMAIL": "agent@localhost",
     "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
     "HOME": os.environ.get("HOME", "/tmp"),
+    # Block protocol handlers (ext::, fd::, ...) so a crafted URL in the
+    # repo/config cannot turn git into arbitrary command execution.
+    "GIT_ALLOW_PROTOCOL": "https:http:ssh:git",
 }
 
 

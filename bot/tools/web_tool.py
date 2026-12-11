@@ -3,7 +3,9 @@ TelePort2PI — Web Tools
 Provides: web_search, fetch_url
 
 Disabled by default. Set WEB_SEARCH_ENABLED = True in config to enable.
-If no search provider is configured, returns a helpful message.
+fetch_url refuses loopback, private, link-local and reserved IPs
+(SSRF protection): the agent must never reach Ollama, the router, or
+other LAN services. Redirects are followed manually and re-validated.
 
 fetch_url uses Python's standard urllib (no extra dependency).
 web_search requires a configured provider (currently DuckDuckGo HTML scrape fallback).
@@ -12,8 +14,10 @@ web_search requires a configured provider (currently DuckDuckGo HTML scrape fall
 from __future__ import annotations
 
 import html
+import ipaddress
 import logging
 import re
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,21 +28,139 @@ logger = logging.getLogger(__name__)
 # User agent to use for web requests
 _USER_AGENT = "TelePort2PI/2.0 (local AI agent)"
 
+_MAX_REDIRECTS = 5
+
+
+def _is_public_url(url: str) -> bool:
+    """True only if *url* resolves exclusively to public (routable) IPs.
+
+    Blocks SSRF against loopback (Ollama on :11434), private/LAN,
+    link-local (cloud metadata 169.254.169.254) and reserved ranges.
+    Unresolvable hosts and mixed public+private answers are rejected.
+    """
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    # Credentials in the authority ("https://user@host") are a classic
+    # confusion trick and never legitimate for this tool.
+    if parsed.username or parsed.password:
+        return False
+    host = parsed.hostname
+    if not host:
+        return False
+
+    # Literal IP hosts: classify directly, no DNS involved.
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        return not (
+            literal.is_private
+            or literal.is_loopback
+            or literal.is_link_local
+            or literal.is_multicast
+            or literal.is_reserved
+            or literal.is_unspecified
+        )
+
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError, OSError):
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        sockaddr = info[4]
+        ip_str = sockaddr[0] if sockaddr else ""
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            return False
+    return True
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse automatic redirects — the caller re-validates each hop."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+def _fetch_public(url: str, timeout: int, max_bytes: int):
+    """Fetch *url* following redirects manually, re-validating each hop.
+
+    Returns ``(final_url, raw_bytes, charset)``.
+    Raises ValueError for blocked URLs / too many redirects; lets
+    urllib/http.client/socket errors propagate for the caller to map.
+    """
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    current = url
+    for _ in range(_MAX_REDIRECTS + 1):
+        if not _is_public_url(current):
+            raise ValueError(f"Blocked non-public URL: {current}")
+        req = urllib.request.Request(current, headers={"User-Agent": _USER_AGENT})
+        # urlopen raises HTTPError for 3xx when redirects are disabled;
+        # HTTPError doubles as the response object.
+        try:
+            resp = opener.open(req, timeout=timeout)  # noqa: S310 (validated above)
+        except urllib.error.HTTPError as e:
+            resp = e
+            if e.code not in (301, 302, 303, 307, 308):
+                raise
+        try:
+            if getattr(resp, "status", getattr(resp, "code", 200)) in (301, 302, 303, 307, 308):
+                location = resp.headers.get("Location") if resp.headers else None
+                if not location:
+                    raise ValueError("Redirect without Location header")
+                current = urllib.parse.urljoin(current, location)
+                continue
+            charset = "utf-8"
+            try:
+                charset = resp.headers.get_content_charset() or "utf-8"
+            except Exception:
+                pass
+            raw = resp.read(max_bytes) if hasattr(resp, "read") else b""
+            return current, raw, charset
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+    raise ValueError("Too many redirects")
+
 
 def make_web_tools(max_output: int = 10000, timeout: int = 15) -> dict:
     """Return web tool handlers."""
 
     def fetch_url(url: str) -> dict:
-        """Fetch the text content of a URL."""
+        """Fetch the text content of a URL (public IPs only — SSRF-safe)."""
         if not url.startswith(("http://", "https://")):
             return {"success": False, "error": "Only http:// and https:// URLs are supported."}
+        if not _is_public_url(url):
+            return {
+                "success": False,
+                "error": "Blocked: URL resolves to a non-public address "
+                "(loopback/private/link-local). Only public URLs can be fetched.",
+            }
 
-        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read(max_output * 4)  # read extra to strip HTML
-                charset = resp.headers.get_content_charset() or "utf-8"
-                text = raw.decode(charset, errors="replace")
+            _final_url, raw, charset = _fetch_public(url, timeout, max_output * 4)
+            text = raw.decode(charset, errors="replace")
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
         except urllib.error.HTTPError as e:
             return {"success": False, "error": f"HTTP {e.code}: {e.reason} — {url}"}
         except urllib.error.URLError as e:

@@ -16,7 +16,7 @@ from agent.loop import AgentLoop, LoopResult
 
 
 def _run(coro):
-    return asyncio.get_event_loop().run_until_complete(coro)
+    return asyncio.run(coro)
 
 
 def _make_registry(tools: list[Tool] = None) -> ToolRegistry:

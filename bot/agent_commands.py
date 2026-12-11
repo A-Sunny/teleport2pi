@@ -19,6 +19,8 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
 
+from auth import authorized_only
+
 logger = logging.getLogger(__name__)
 
 
@@ -26,6 +28,7 @@ logger = logging.getLogger(__name__)
 # /agent — enable agent mode
 # ---------------------------------------------------------------------------
 
+@authorized_only
 async def cmd_agent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Enable agent mode for the current user session."""
     registry = context.bot_data.get("tool_registry")
@@ -60,6 +63,7 @@ async def cmd_agent(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # /normal — disable agent mode
 # ---------------------------------------------------------------------------
 
+@authorized_only
 async def cmd_normal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Disable agent mode and return to plain chat."""
     was_agent = context.user_data.get("agent_mode", False)
@@ -84,6 +88,7 @@ async def cmd_normal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # /tools — show available tools
 # ---------------------------------------------------------------------------
 
+@authorized_only
 async def cmd_tools(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show all available and enabled tools."""
     registry = context.bot_data.get("tool_registry")
@@ -133,6 +138,7 @@ async def cmd_tools(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # /skills — list available skills
 # ---------------------------------------------------------------------------
 
+@authorized_only
 async def cmd_skills(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """List all available skills."""
     skill_manager = context.bot_data.get("skill_manager")
@@ -166,6 +172,7 @@ async def cmd_skills(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # /skill <name> — inspect a skill
 # ---------------------------------------------------------------------------
 
+@authorized_only
 async def cmd_skill(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Show the description and metadata of a specific skill."""
     skill_manager = context.bot_data.get("skill_manager")
@@ -208,6 +215,7 @@ async def cmd_skill(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # /cancel — cancel running agent operation
 # ---------------------------------------------------------------------------
 
+@authorized_only
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Cancel any running agent operation for this user."""
     cancel_event = context.user_data.get("agent_cancel_event")
@@ -229,6 +237,7 @@ async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # Confirmation callback handler
 # ---------------------------------------------------------------------------
 
+@authorized_only
 async def handle_confirmation_callback(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:

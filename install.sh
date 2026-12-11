@@ -118,10 +118,18 @@ header "Step 5/6 — Configuration"
 
 CONFIG_FILE="$INSTALL_DIR/config/config.py"
 
-# Always copy fresh from example so placeholders are always predictable
-cp "$INSTALL_DIR/config/config.example.py" "$CONFIG_FILE"
-success "Created config/config.py from template"
+# Preserve an existing config across re-runs/updates (like update.sh does).
+# Only seed from the example template on a truly fresh install.
+if [ -f "$CONFIG_FILE" ]; then
+    success "Existing config/config.py preserved — skipping configuration prompts"
+    CONFIGURED=1
+else
+    cp "$INSTALL_DIR/config/config.example.py" "$CONFIG_FILE"
+    success "Created config/config.py from template"
+    CONFIGURED=0
+fi
 
+if [ "$CONFIGURED" -eq 0 ]; then
 echo ""
 echo -e "${BOLD}Let's configure TelePort2PI:${RESET}"
 echo ""
@@ -133,14 +141,16 @@ while true; do
     warn "Bot token is required. Get it from @BotFather on Telegram."
 done
 
-python3 -c "
-import re
-with open('$CONFIG_FILE') as f:
+BOT_TOKEN="$BOT_TOKEN" CONFIG_FILE="$CONFIG_FILE" python3 -c '
+import os, re
+path = os.environ["CONFIG_FILE"]
+token = os.environ["BOT_TOKEN"]
+with open(path) as f:
     c = f.read()
-c = re.sub(r'TELEGRAM_BOT_TOKEN\s*=\s*\".*?\"', 'TELEGRAM_BOT_TOKEN = \"$BOT_TOKEN\"', c)
-with open('$CONFIG_FILE', 'w') as f:
+c = re.sub(r"TELEGRAM_BOT_TOKEN\s*=\s*\".*?\"", "TELEGRAM_BOT_TOKEN = " + repr(token), c)
+with open(path, "w") as f:
     f.write(c)
-"
+'
 success "Bot token saved"
 
 # ── User ID ───────────────────────────────────────────────────
@@ -150,17 +160,21 @@ while true; do
     warn "User ID must be a number. Message @userinfobot on Telegram to find yours."
 done
 
-python3 -c "
-import re
-with open('$CONFIG_FILE') as f:
+USER_ID="$USER_ID" CONFIG_FILE="$CONFIG_FILE" python3 -c '
+import os, re
+path = os.environ["CONFIG_FILE"]
+user_id = int(os.environ["USER_ID"])
+with open(path) as f:
     c = f.read()
-c = re.sub(r'ALLOWED_USER_IDS\s*=\s*\[.*?\]', 'ALLOWED_USER_IDS = [$USER_ID]', c)
-with open('$CONFIG_FILE', 'w') as f:
+c = re.sub(r"ALLOWED_USER_IDS\s*=\s*\[.*?\]", f"ALLOWED_USER_IDS = [{user_id}]", c)
+with open(path, "w") as f:
     f.write(c)
-"
+'
 success "User ID saved"
+fi  # end: fresh-install configuration prompts
 
-# ── Step 6: Ollama & Model ────────────────────────────────────
+# ── Step 6: Ollama & Model ──────────────────────────────────── (fresh installs only)
+if [ "$CONFIGURED" -eq 0 ]; then
 header "Step 6/6 — Ollama & Model Setup"
 
 if command -v ollama >/dev/null 2>&1; then
@@ -225,15 +239,18 @@ else
 fi
 
 # Save chosen model to config using Python (safe for colons in names like qwen2.5:1.5b)
-python3 -c "
-import re
-with open('$CONFIG_FILE') as f:
+MODEL="$MODEL" CONFIG_FILE="$CONFIG_FILE" python3 -c '
+import os, re
+path = os.environ["CONFIG_FILE"]
+model = os.environ["MODEL"]
+with open(path) as f:
     c = f.read()
-c = re.sub(r'DEFAULT_MODEL\s*=\s*\".*?\"', 'DEFAULT_MODEL = \"$MODEL\"', c)
-with open('$CONFIG_FILE', 'w') as f:
+c = re.sub(r"DEFAULT_MODEL\s*=\s*\".*?\"", "DEFAULT_MODEL = " + repr(model), c)
+with open(path, "w") as f:
     f.write(c)
-"
+'
 success "Default model set to: $MODEL"
+fi  # end: fresh-install Ollama & model setup
 
 # ── Create logs dir, skills dir, and launcher script ─────────────
 mkdir -p "$INSTALL_DIR/logs"

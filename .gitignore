@@ -205,4 +205,12 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# TelePort2PI local state
 config/config.py
+data/memory.json
+logs/
+*.log
+start.sh
+update.log
+.DS_Store

@@ -9,6 +9,7 @@ from telegram.ext import ContextTypes
 from telegram.constants import ParseMode
 
 from ollama_client import OllamaClient, OllamaConnectionError, OllamaTimeoutError
+from auth import authorized_only
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 # Core Commands
 # ======================================================================
 
+@authorized_only
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /start — welcome message."""
     user = update.effective_user
@@ -29,6 +31,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
 
 
+@authorized_only
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /help — list all commands."""
     # Detect agent enabled status
@@ -85,6 +88,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 
+@authorized_only
 async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /reset — clear the user's conversation history."""
     user_id = update.effective_user.id
@@ -96,6 +100,7 @@ async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.info("History reset for user %d", user_id)
 
 
+@authorized_only
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /status — show Ollama availability and current model."""
     ollama: OllamaClient = context.bot_data["ollama"]
@@ -140,6 +145,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # Model Commands
 # ======================================================================
 
+@authorized_only
 async def cmd_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /model — show currently active model."""
     current = context.user_data.get("model", context.bot_data["default_model"])
@@ -149,6 +155,7 @@ async def cmd_model(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
+@authorized_only
 async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /models — list all models available in Ollama."""
     ollama: OllamaClient = context.bot_data["ollama"]
@@ -180,6 +187,7 @@ async def cmd_models(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
 
 
+@authorized_only
 async def cmd_setmodel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /setmodel <name> — switch the user's active model."""
     if not context.args:
@@ -224,6 +232,7 @@ async def cmd_setmodel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 # AI Shortcut Commands
 # ======================================================================
 
+@authorized_only
 async def cmd_summarize(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /summarize <text> — summarize provided text."""
     if not context.args:
@@ -238,6 +247,7 @@ async def cmd_summarize(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await _run_single_prompt(update, context, prompt)
 
 
+@authorized_only
 async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /translate <language> <text> — translate text to target language."""
     if len(context.args) < 2:
@@ -253,6 +263,7 @@ async def cmd_translate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await _run_single_prompt(update, context, prompt)
 
 
+@authorized_only
 async def cmd_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /code <task> — generate code for a given task."""
     if not context.args:
@@ -267,6 +278,7 @@ async def cmd_code(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _run_single_prompt(update, context, prompt)
 
 
+@authorized_only
 async def cmd_explain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /explain <topic> — explain a concept in simple terms."""
     if not context.args:

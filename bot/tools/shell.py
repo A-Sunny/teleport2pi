@@ -7,8 +7,10 @@ Security model:
   - Environment is sanitized: secrets are never exposed.
   - Hard timeout enforced via subprocess.
   - stdout+stderr truncated to max_output.
-  - SAFE commands run without confirmation.
-  - All other commands require explicit Telegram confirmation.
+  - Every command runs only after explicit Telegram confirmation
+    (enforced by the agent loop via PermissionLevel.CONFIRM). The
+    read-only allowlist below classifies commands for display/audit;
+    it never bypasses confirmation.
   - Disabled by default (SHELL_TOOL_ENABLED = False).
 """
 
@@ -22,16 +24,17 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# Commands whose first token is considered safe (no confirmation required)
+# Read-only commands allowed to run without confirmation. Deliberately
+# excludes interpreters (python*), package managers that can install
+# (pip install), and anything that writes. Subcommand allowlists below
+# further restrict git/pip/systemctl/ollama.
 _SAFE_COMMAND_PREFIXES = {
-    "pwd", "ls", "find", "grep", "cat", "echo", "head", "tail", "wc",
+    "pwd", "ls", "find", "grep", "cat", "head", "tail", "wc",
     "diff", "stat", "file", "which", "whereis",
-    "python", "python3", "python3.11", "python3.12",
-    "git",   # git read operations checked separately
-    "pip", "pip3",   # only --version / show / list
+    "git",        # read-only subcommands checked separately
+    "pip", "pip3",  # only --version / show / list / freeze
     "uname", "hostname", "whoami", "id", "uptime", "df", "du", "free",
-    "env", "printenv",
-    "ollama",
+    "ollama",     # only list / ps / show checked separately
     "systemctl",  # status only — checked separately
 }
 
@@ -44,23 +47,48 @@ _SAFE_PIP_SUBCMDS = {"--version", "show", "list", "freeze"}
 # systemctl sub-commands that are safe without confirmation
 _SAFE_SYSTEMCTL_SUBCMDS = {"status", "is-active", "is-enabled", "list-units"}
 
+# ollama sub-commands that are safe without confirmation (read-only)
+_SAFE_OLLAMA_SUBCMDS = {"list", "ps", "show"}
+
 
 def _is_safe_command(cmd_parts: list[str]) -> bool:
-    """Return True if command can run without confirmation."""
+    """Return True if the command is read-only and may skip confirmation.
+
+    Note: this is advisory — the tool is registered CONFIRM-level, so the
+    agent loop always asks first. The verdict is recorded in the tool
+    result so the confirmation dialog can show it.
+    """
     if not cmd_parts:
         return False
     binary = os.path.basename(cmd_parts[0]).lower()
     if binary not in _SAFE_COMMAND_PREFIXES:
         return False
 
-    if binary == "git" and len(cmd_parts) > 1:
+    # Shell metacharacters would let a "safe" first token chain into a
+    # second, unsafe command — only reached when a raw string is split,
+    # but cheap insurance if this predicate is ever reused on raw text.
+    if any(metachar in " ".join(cmd_parts) for metachar in (";", "&&", "||", "|", ">", "<", "`")):
+        return False
+
+    if binary == "git":
+        if len(cmd_parts) < 2:
+            return False
         return cmd_parts[1] in _SAFE_GIT_SUBCMDS
 
-    if binary in ("pip", "pip3") and len(cmd_parts) > 1:
+    if binary in ("pip", "pip3"):
+        if len(cmd_parts) < 2:
+            return False
         return cmd_parts[1] in _SAFE_PIP_SUBCMDS
 
-    if binary == "systemctl" and len(cmd_parts) > 1:
+    if binary == "systemctl":
+        if len(cmd_parts) < 2:
+            return False
         return cmd_parts[1] in _SAFE_SYSTEMCTL_SUBCMDS
+
+    if binary == "ollama":
+        if len(cmd_parts) < 2:
+            return False
+        return cmd_parts[1] in _SAFE_OLLAMA_SUBCMDS
 
     return True
 
@@ -152,6 +180,7 @@ def make_shell_tool(workspace_dir: str, timeout: int = 30, max_output: int = 200
             "success": success,
             "output": combined,
             "returncode": proc.returncode,
+            "read_only": safe,
         }
         if not success:
             result["error"] = f"Command exited with code {proc.returncode}"
@@ -180,8 +209,7 @@ def register_shell_tool(
         name="run_command",
         description=(
             "Run a shell command in the workspace directory. "
-            "Safe read-only commands (ls, cat, git status, git diff, python --version, etc.) "
-            "run immediately. Write/install commands require confirmation. "
+            "Every command requires the user's explicit confirmation before it runs. "
             "Working directory is always the configured workspace."
         ),
         parameters={

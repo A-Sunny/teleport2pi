@@ -115,6 +115,7 @@ class AgentLoop:
         user_id: int,
         cancel_event: Optional[asyncio.Event] = None,
         status_callback: Optional[StatusCallback] = None,
+        confirmation_callback: Optional[Callable[[str, str], Awaitable[None]]] = None,
     ) -> LoopResult:
         """
         Execute the agent loop.
@@ -125,6 +126,8 @@ class AgentLoop:
             user_id:         Telegram user ID (for permissions/logging).
             cancel_event:    asyncio.Event set by /cancel to stop the loop.
             status_callback: Async callable for progress updates.
+            confirmation_callback: Async callable ``(op_id, description)``
+                invoked when a CONFIRM-level tool needs approval.
 
         Returns:
             LoopResult with the final assistant content.
@@ -258,7 +261,11 @@ class AgentLoop:
                     if needs_confirm:
                         confirm_desc = _build_confirm_description(tool_name, arguments, tool)
                         await _status(f"⏳ Awaiting confirmation for {tool_name}...")
-                        approved, op_id = await self._confirm.request(user_id, confirm_desc)
+                        approved, op_id = await self._confirm.request(
+                            user_id,
+                            confirm_desc,
+                            on_pending=confirmation_callback,
+                        )
                         if not approved:
                             result_dict = {
                                 "success": False,

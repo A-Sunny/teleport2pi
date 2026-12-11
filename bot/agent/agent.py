@@ -70,6 +70,7 @@ class Agent:
         user_id: int,
         cancel_event: Optional[asyncio.Event] = None,
         status_callback: Optional[Callable[[str], Awaitable[None]]] = None,
+        confirmation_callback: Optional[Callable[[str, str], Awaitable[None]]] = None,
         active_skills: Optional[list[str]] = None,
     ) -> AgentResult:
         """
@@ -82,6 +83,9 @@ class Agent:
             user_id:         Telegram user ID.
             cancel_event:    asyncio.Event that /cancel sets.
             status_callback: Called with short progress strings.
+            confirmation_callback: Async callable ``(op_id, description)``
+                invoked when a CONFIRM tool needs approval, so the caller
+                can render a confirmation UI bound to the right chat.
             active_skills:   List of skill names to inject into system prompt.
 
         Returns:
@@ -97,6 +101,7 @@ class Agent:
             user_id=user_id,
             cancel_event=cancel_event,
             status_callback=status_callback,
+            confirmation_callback=confirmation_callback,
         )
 
         return AgentResult(
