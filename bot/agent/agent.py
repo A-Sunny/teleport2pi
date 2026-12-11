@@ -17,6 +17,16 @@ from .confirmation import ConfirmationManager
 
 logger = logging.getLogger(__name__)
 
+# Always-on guidance appended to the system prompt in agent mode so the
+# model uses tools sensibly even when it has no skill loaded.
+AGENT_GUIDANCE = """
+
+## Tool use guidelines
+- When you call web_search, summarize the findings in your own words for the user — do NOT paste the raw result list. Mention the key points, then list at most 3 of the most relevant source links.
+- When listing files or reading them, a bare name (e.g. "test.txt" or just "list_files") means "look in the workspace" — try the default workspace path first; only ask the user for a full path if the tool reports it wasn't found.
+- Keep answers concise and useful; cite links when summarizing web results.
+"""
+
 
 @dataclass
 class AgentResult:
@@ -91,6 +101,10 @@ class Agent:
         Returns:
             AgentResult with final content and metadata.
         """
+        # Always append tool-use guidance so search results get summarized
+        # and bare filenames resolve against the workspace.
+        messages = self._append_guidance(messages)
+
         # Inject skill content into system message if skills are requested
         if active_skills and self._skill_manager:
             messages = self._inject_skills(messages, active_skills)
@@ -112,6 +126,16 @@ class Agent:
             cancelled=result.cancelled,
             hit_iteration_limit=result.hit_iteration_limit,
         )
+
+    def _append_guidance(self, messages: list[dict]) -> list[dict]:
+        """Append AGENT_GUIDANCE to the system message (create one if absent)."""
+        out = [dict(m) for m in messages]
+        for i, msg in enumerate(out):
+            if msg.get("role") == "system":
+                out[i] = {"role": "system", "content": (msg.get("content") or "") + AGENT_GUIDANCE}
+                return out
+        out.insert(0, {"role": "system", "content": AGENT_GUIDANCE.strip()})
+        return out
 
     def _inject_skills(self, messages: list[dict], skill_names: list[str]) -> list[dict]:
         """Inject active skill content into the system message."""

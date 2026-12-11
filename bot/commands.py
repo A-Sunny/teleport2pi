@@ -122,7 +122,9 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     # Agent info
     registry = context.bot_data.get("tool_registry")
-    agent_mode_on = context.user_data.get("agent_mode", False)
+    agent_mode_on = context.user_data.get(
+        "agent_mode", context.bot_data.get("agent_enabled", False)
+    )
     agent_str = ""
     if registry is not None:
         tool_count = len(registry.list_enabled())

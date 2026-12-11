@@ -139,6 +139,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         context.user_data["history"] = []
     if "model" not in context.user_data:
         context.user_data["model"] = config.DEFAULT_MODEL
+    if "agent_mode" not in context.user_data:
+        # Agent mode is ON by default for every session when enabled in
+        # config — no need to send /agent first. (/normal opts out.)
+        context.user_data["agent_mode"] = bool(getattr(config, "AGENT_ENABLED", False))
 
     model = context.user_data["model"]
     history: list[dict] = context.user_data["history"]
@@ -411,6 +415,7 @@ def main() -> None:
 
     # ── Agent setup (only if AGENT_ENABLED = True) ──────────
     agent_enabled = getattr(config, "AGENT_ENABLED", False)
+    app.bot_data["agent_enabled"] = bool(agent_enabled)
     if agent_enabled:
         _setup_agent(app, ollama, config)
 
@@ -494,6 +499,7 @@ def _setup_agent(app, ollama, config) -> None:
     from tools.python_tool import register_python_tool
     from tools.git_tool import register_git_tools
     from tools.web_tool import register_web_tools
+    from tools.weather_tool import register_weather_tools
     from tools.device_tool import register_device_tools
     from agent import Agent
     from skills import SkillManager
@@ -504,9 +510,12 @@ def _setup_agent(app, ollama, config) -> None:
     register_filesystem_tools(registry, workspace_dir=workspace_dir, max_output=max_tool_output)
     logger.info("✅ Filesystem tools registered")
 
-    # Device status is read-only — always available in agent mode
+    # Device status and weather are read-only — always available in agent
+    # mode (no config flag, no installer prompt).
     register_device_tools(registry)
     logger.info("✅ Device status tool registered")
+    register_weather_tools(registry, timeout=tool_timeout)
+    logger.info("✅ Weather tool registered")
 
     if shell_enabled:
         register_shell_tool(registry, workspace_dir=workspace_dir, timeout=tool_timeout, max_output=max_tool_output)

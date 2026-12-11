@@ -113,6 +113,7 @@ async def cmd_tools(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Python": "🐍",
         "Git": "🔀",
         "Web": "🌐",
+        "Weather": "🌤️",
         "General": "🔧",
     }
 
@@ -127,7 +128,9 @@ async def cmd_tools(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         lines.append("")
 
     lines.append("_🔒 = requires confirmation_")
-    agent_on = context.user_data.get("agent_mode", False)
+    agent_on = context.user_data.get(
+        "agent_mode", context.bot_data.get("agent_enabled", False)
+    )
     if not agent_on:
         lines.append("\n_Use /agent to enable agent mode._")
 

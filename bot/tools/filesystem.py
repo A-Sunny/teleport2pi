@@ -80,11 +80,50 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
     # ----------------------------------------------------------------
     # list_files
     # ----------------------------------------------------------------
+    def _find_in_workspace(name: str) -> list[str]:
+        """Find files/dirs whose basename is *name* under the workspace.
+
+        Skips junk dirs (.git, venv, ...). Returns workspace-relative paths,
+        capped at 10. Used when the user gives a bare name like "test.txt"
+        and it doesn't exist at the workspace root.
+        """
+        found: list[str] = []
+        if not workspace.exists():
+            return found
+        for root, dirs, files in os.walk(workspace):
+            dirs[:] = [d for d in dirs if d not in _SEARCH_EXCLUDE_DIRS]
+            root_path = Path(root)
+            for entry in sorted(dirs) + sorted(files):
+                if entry == name:
+                    try:
+                        found.append(str((root_path / entry).relative_to(workspace)))
+                    except ValueError:
+                        pass
+                    if len(found) >= 10:
+                        return found
+        return found
+
+    # ----------------------------------------------------------------
+    # list_files
+    # ----------------------------------------------------------------
     def list_files(path: str = ".", recursive: bool = False) -> dict:
         """List files and directories (anywhere; relative = workspace)."""
+        if not path or path.strip() in (".", "./"):
+            # Bare "list_files" with no path → the workspace is the intent
+            path = "."
         target, display_root = _resolve_read(path)
 
         if not target.exists():
+            candidates = _find_in_workspace(os.path.basename(path.rstrip("/"))) if path.strip("/") else []
+            if candidates:
+                return {
+                    "success": False,
+                    "error": (
+                        f"'{path}' was not found at the workspace root, but similar "
+                        f"entries exist in the workspace: {', '.join(candidates)}. "
+                        "Retry list_files with one of those paths (or ask the user)."
+                    ),
+                }
             return {"success": False, "error": f"Path does not exist: {path}"}
         if not target.is_dir():
             return {"success": False, "error": f"Not a directory: {path}"}
@@ -134,7 +173,26 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
         target, _root = _resolve_read(path)
 
         if not target.exists():
-            return {"success": False, "error": f"File not found: {path}"}
+            # Bare name ("test.txt") with no directory: look it up in the
+            # workspace before giving up — find it, or ask the user.
+            name = os.path.basename(path)
+            if name and "/" not in path.strip("/"):
+                candidates = _find_in_workspace(name)
+                if len(candidates) == 1:
+                    target = workspace / candidates[0]
+                else:
+                    hint = ""
+                    if candidates:
+                        hint = f" Similar files in the workspace: {', '.join(candidates)}."
+                    return {
+                        "success": False,
+                        "error": (
+                            f"File not found: '{path}'. Searched the workspace "
+                            f"({workspace}).{hint} Ask the user for the full path."
+                        ),
+                    }
+            else:
+                return {"success": False, "error": f"File not found: {path}"}
         if not target.is_file():
             return {"success": False, "error": f"Not a file: {path}"}
 
