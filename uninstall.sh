@@ -104,11 +104,9 @@ if [ -d "$INSTALL_DIR" ]; then
     done
     if [ "$HAVE_DATA" -eq 1 ]; then
         echo ""
-        # Explicit permission required: default is NO. Nothing is copied
-        # (and the originals are about to be deleted with the install dir)
-        # unless the user types yes.
-        read -p "  Back up your bot data (memories + sessions) to ~/teleport2pi_data_backup before removing? [y/N]: " KEEP_MEMORY
-        KEEP_MEMORY=${KEEP_MEMORY:-N}
+        # Ask before backing up; default is YES (Enter = back up).
+        read -p "  Back up your bot data (memories + sessions) to ~/teleport2pi_data_backup before removing? [Y/n]: " KEEP_MEMORY
+        KEEP_MEMORY=${KEEP_MEMORY:-Y}
 
         if [[ "$KEEP_MEMORY" =~ ^[Yy]$ ]]; then
             MEMORY_BACKUP="$HOME/teleport2pi_data_backup"
