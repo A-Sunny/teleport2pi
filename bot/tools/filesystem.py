@@ -2,10 +2,13 @@
 TelePort2PI — Filesystem Tools
 Provides: list_files, read_file, search_files, write_file, edit_file
 
-Security model:
-  - All paths are resolved with os.path.realpath() to follow symlinks.
-  - Resolved paths are checked against WORKSPACE_DIR to prevent traversal.
-  - Absolute paths outside the workspace are rejected.
+Security model (read anywhere, write only in workspace):
+  - Reads (list/read/search) may touch any path on the host — the user
+    explicitly wants the agent to inspect the whole device.
+  - Writes (write/edit) are confined to WORKSPACE_DIR (default
+    ~/Documents/Teleport2PI): resolved with os.path.realpath(), then
+    boundary-checked to block ../ traversal, absolute escapes, and
+    symlinks pointing outside.
   - Max file size is enforced on reads.
   - Dangerous directories (.git, __pycache__, venv, node_modules) are
     excluded from search by default.
@@ -38,37 +41,59 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
     workspace = Path(os.path.realpath(workspace_dir))
 
     def _resolve_safe(rel_path: str) -> Path:
-        """
-        Resolve a relative (or absolute) path against the workspace and
-        verify it stays inside. Raises PermissionError if outside.
+        """Resolve *rel_path* for WRITES: must stay inside the workspace.
+
+        Relative paths resolve against the workspace; absolute paths are
+        allowed only if they land inside it. Raises PermissionError
+        otherwise. (Reads use _resolve_read instead — unrestricted.)
         """
         # Strip leading slashes / dots that could escape
         # Join with workspace to produce an absolute candidate
-        candidate = Path(os.path.realpath(workspace / rel_path))
+        if os.path.isabs(rel_path):
+            candidate = Path(os.path.realpath(rel_path))
+        else:
+            candidate = Path(os.path.realpath(workspace / rel_path))
         # Must be workspace itself or a sub-path of it
         try:
             candidate.relative_to(workspace)
         except ValueError:
             raise PermissionError(
                 f"Path '{rel_path}' is outside the permitted workspace. "
-                f"Workspace: {workspace}"
+                f"Writes are confined to: {workspace}"
             )
         return candidate
+
+    def _resolve_read(rel_path: str) -> tuple[Path, Path]:
+        """Resolve *rel_path* for READS: anywhere on the host.
+
+        Relative paths resolve against the workspace (so bare filenames
+        land in Teleport2PI/), absolute paths are taken as-is. Returns
+        (target, display_root) where display_root is the workspace for
+        relative listings and "/" for absolute ones.
+        """
+        if os.path.isabs(rel_path):
+            target = Path(os.path.realpath(rel_path))
+            return target, Path("/")
+        target = Path(os.path.realpath(workspace / rel_path))
+        return target, workspace
 
     # ----------------------------------------------------------------
     # list_files
     # ----------------------------------------------------------------
     def list_files(path: str = ".", recursive: bool = False) -> dict:
-        """List files and directories within the workspace."""
-        try:
-            target = _resolve_safe(path)
-        except PermissionError as e:
-            return {"success": False, "error": str(e)}
+        """List files and directories (anywhere; relative = workspace)."""
+        target, display_root = _resolve_read(path)
 
         if not target.exists():
             return {"success": False, "error": f"Path does not exist: {path}"}
         if not target.is_dir():
             return {"success": False, "error": f"Not a directory: {path}"}
+
+        def _disp(p: Path) -> str:
+            try:
+                return str(p.relative_to(display_root))
+            except ValueError:
+                return str(p)
 
         try:
             entries = []
@@ -77,14 +102,13 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
                     # Filter hidden/excluded dirs in-place
                     dirs[:] = [d for d in sorted(dirs) if d not in _SEARCH_EXCLUDE_DIRS]
                     root_path = Path(root)
-                    rel_root = root_path.relative_to(workspace)
                     for d in sorted(dirs):
-                        entries.append(f"📁 {rel_root / d}/")
+                        entries.append(f"📁 {_disp(root_path / d)}/")
                     for f in sorted(files):
-                        entries.append(f"📄 {rel_root / f}")
+                        entries.append(f"📄 {_disp(root_path / f)}")
             else:
                 for item in sorted(target.iterdir()):
-                    rel = item.relative_to(workspace)
+                    rel = _disp(item)
                     if item.is_dir():
                         entries.append(f"📁 {rel}/")
                     else:
@@ -106,11 +130,8 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
     # read_file
     # ----------------------------------------------------------------
     def read_file(path: str, start_line: Optional[int] = None, end_line: Optional[int] = None) -> dict:
-        """Read a text file from the workspace, with optional line range."""
-        try:
-            target = _resolve_safe(path)
-        except PermissionError as e:
-            return {"success": False, "error": str(e)}
+        """Read a text file (anywhere on the host), with optional line range."""
+        target, _root = _resolve_read(path)
 
         if not target.exists():
             return {"success": False, "error": f"File not found: {path}"}
@@ -160,11 +181,8 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
         max_results: int = 50,
         include_hidden: bool = False,
     ) -> dict:
-        """Search for text or regex patterns inside workspace files."""
-        try:
-            target = _resolve_safe(path)
-        except PermissionError as e:
-            return {"success": False, "error": str(e)}
+        """Search for text or regex patterns inside files (anywhere)."""
+        target, display_root = _resolve_read(path)
 
         if not target.exists():
             return {"success": False, "error": f"Path does not exist: {path}"}
@@ -205,7 +223,7 @@ def make_filesystem_tools(workspace_dir: str, max_output: int = 20000) -> list[d
                 except OSError:
                     continue
 
-                rel = filepath.relative_to(workspace)
+                rel = filepath.relative_to(display_root) if filepath.is_relative_to(display_root) else filepath
                 for lineno, line in enumerate(text.splitlines(), 1):
                     if pattern.search(line):
                         matches.append(f"{rel}:{lineno}: {line.rstrip()}")
@@ -317,8 +335,10 @@ def register_filesystem_tools(registry, workspace_dir: str, max_output: int = 20
     registry.register(Tool(
         name="list_files",
         description=(
-            "List files and directories inside the workspace. "
-            "Use path='' or '.' for the root. Set recursive=true for a full tree."
+            "List files and directories anywhere on the host. "
+            "A relative path (or '.') lists the write workspace; pass an "
+            "absolute path (e.g. '/home/user') to list elsewhere. "
+            "Set recursive=true for a full tree."
         ),
         parameters={
             "type": "object",
@@ -342,8 +362,8 @@ def register_filesystem_tools(registry, workspace_dir: str, max_output: int = 20
     registry.register(Tool(
         name="read_file",
         description=(
-            "Read a text file from the workspace. Optionally specify start_line and end_line "
-            "to read only a portion (1-indexed)."
+            "Read a text file from anywhere on the host (relative = write workspace). "
+            "Optionally specify start_line and end_line to read only a portion (1-indexed)."
         ),
         parameters={
             "type": "object",
@@ -371,7 +391,8 @@ def register_filesystem_tools(registry, workspace_dir: str, max_output: int = 20
     registry.register(Tool(
         name="search_files",
         description=(
-            "Search for text or regex patterns inside workspace files. "
+            "Search for text or regex patterns inside files anywhere on the host "
+            "(relative path = write workspace). "
             "Returns matching lines with file names and line numbers."
         ),
         parameters={
@@ -404,7 +425,8 @@ def register_filesystem_tools(registry, workspace_dir: str, max_output: int = 20
     registry.register(Tool(
         name="write_file",
         description=(
-            "Create or overwrite a file in the workspace with the given content. "
+            "Create or overwrite a file inside the write workspace with the given content. "
+            "Writes outside the workspace are rejected. "
             "Prefer edit_file for targeted changes to existing files."
         ),
         parameters={
@@ -430,8 +452,9 @@ def register_filesystem_tools(registry, workspace_dir: str, max_output: int = 20
     registry.register(Tool(
         name="edit_file",
         description=(
-            "Make a targeted edit to an existing file by replacing an exact string. "
-            "Read the file first to confirm the exact text. The old_content must match exactly once."
+            "Make a targeted edit to an existing file inside the write workspace by replacing "
+            "an exact string. Read the file first to confirm the exact text. "
+            "The old_content must match exactly once. Edits outside the workspace are rejected."
         ),
         parameters={
             "type": "object",

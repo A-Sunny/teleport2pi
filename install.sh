@@ -261,57 +261,68 @@ with open(path, "w") as f:
 '
 success "User ID saved"
 
-# ── Agent mode & defaults ─────────────────────────────────────
+# ── Agent mode & tools ────────────────────────────────────────
 echo ""
-echo -e "${BOLD}Agent mode & defaults:${RESET}"
+echo -e "${BOLD}Agent mode & tools:${RESET}"
 echo ""
 
 AGENT_ENABLED_VAL=$(ask_yn "Enable agent mode (tool calling)?" Y)
 set_config_bool AGENT_ENABLED "$AGENT_ENABLED_VAL"
 
 if [ "$AGENT_ENABLED_VAL" = "true" ]; then
+    # ── High-risk tools (explicit opt-in, default off) ──────────
     echo ""
-    info "Agent options (press Enter to keep the recommended default):"
+    warn "SHELL TOOL — HIGH RISK: lets the model run arbitrary shell commands"
+    warn "in the workspace (still asks you to confirm each one). Keep off unless"
+    warn "you understand the implications."
+    SHELL_ENABLED_VAL=$(ask_yn "Enable shell tool?" N)
+    set_config_bool SHELL_TOOL_ENABLED "$SHELL_ENABLED_VAL"
+
     echo ""
-
-    # Workspace: empty = project root, the common case
-    read -p "  Workspace directory for file tools (empty = $INSTALL_DIR): " WORKSPACE_VAL
-    set_config WORKSPACE_DIR "${WORKSPACE_VAL:-}"
-
-    CONTEXT_VAL=$(ask_value "Ollama context size in tokens" "131072")
-    set_config_int OLLAMA_CONTEXT_SIZE "$CONTEXT_VAL"
-
-    TIMEOUT_VAL=$(ask_value "Ollama request timeout in seconds" "600")
-    set_config_int OLLAMA_REQUEST_TIMEOUT_SECONDS "$TIMEOUT_VAL"
-
-    ITER_VAL=$(ask_value "Max tool iterations per request" "10")
-    set_config_int MAX_TOOL_ITERATIONS "$ITER_VAL"
-
-    RATE_VAL=$(ask_value "Rate limit (messages per minute)" "10")
-    set_config_int RATE_LIMIT_PER_MINUTE "$RATE_VAL"
-
-    HISTORY_VAL=$(ask_value "Conversation history turns to keep" "10")
-    set_config_int MAX_HISTORY_TURNS "$HISTORY_VAL"
-
-    CONFIRM_VAL=$(ask_value "Confirmation timeout in seconds" "120")
-    set_config_int CONFIRMATION_TIMEOUT_SECONDS "$CONFIRM_VAL"
-
-    WEB_ENABLED_VAL=$(ask_yn "Enable web search & URL fetch tools?" N)
-    set_config_bool WEB_SEARCH_ENABLED "$WEB_ENABLED_VAL"
+    warn "PYTHON TOOL — HIGH RISK: lets the model execute arbitrary Python code."
+    PYTHON_ENABLED_VAL=$(ask_yn "Enable python execution tool?" N)
+    set_config_bool PYTHON_TOOL_ENABLED "$PYTHON_ENABLED_VAL"
 
     GIT_ENABLED_VAL=$(ask_yn "Enable git tools (status/diff/log/commit)?" Y)
     set_config_bool GIT_TOOLS_ENABLED "$GIT_ENABLED_VAL"
 
-    echo ""
-    warn "Shell and Python execution tools are HIGH RISK (arbitrary code execution)."
-    warn "They stay disabled by default — enable later in config/config.py if needed:"
-    warn "  SHELL_TOOL_ENABLED / PYTHON_TOOL_ENABLED"
+    WEB_ENABLED_VAL=$(ask_yn "Enable web search & URL fetch tools?" N)
+    set_config_bool WEB_SEARCH_ENABLED "$WEB_ENABLED_VAL"
+
+    # Workspace (write sandbox): agent may read anywhere, writes only here
+    WORKSPACE_DIR="$HOME/Documents/Teleport2PI"
+    mkdir -p "$WORKSPACE_DIR"
+    set_config WORKSPACE_DIR "$WORKSPACE_DIR"
+    success "Write workspace: $WORKSPACE_DIR (agent can read anywhere; writes only here)"
 fi
 fi  # end: fresh-install configuration prompts
 
 # ── Step 6: Ollama & Model ──────────────────────────────────── (fresh installs only)
 if [ "$CONFIGURED" -eq 0 ]; then
 header "Step 6/6 — Ollama & Model Setup"
+
+# ── Detect RAM → recommended model + context size ─────────────
+RAM_GB=0
+if [ -r /proc/meminfo ]; then
+    RAM_KB=$(awk '/MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    RAM_GB=$(( RAM_KB / 1024 / 1024 ))
+elif command -v sysctl >/dev/null 2>&1; then
+    RAM_BYTES=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+    RAM_GB=$(( RAM_BYTES / 1024 / 1024 / 1024 ))
+fi
+
+# Recommended: MiniCPM5 (688MB, 128K context, fast on Pi-class hardware).
+# On small-RAM devices still use it but with a smaller context window.
+RECOMMENDED_MODEL="openbmb/minicpm5:latest"
+if [ "$RAM_GB" -ge 7 ]; then
+    RECOMMENDED_CONTEXT=131072
+else
+    RECOMMENDED_CONTEXT=32768
+fi
+info "Detected RAM: ~${RAM_GB} GB → recommended model: $RECOMMENDED_MODEL (context ${RECOMMENDED_CONTEXT})"
+
+# Apply the RAM-based context size without asking (131k on 8GB Pi, 32k otherwise)
+set_config_int OLLAMA_CONTEXT_SIZE "$RECOMMENDED_CONTEXT"
 
 if command -v ollama >/dev/null 2>&1; then
     success "Ollama is already installed"
@@ -321,10 +332,15 @@ if command -v ollama >/dev/null 2>&1; then
     if [ -n "$PULLED_MODELS" ]; then
         echo ""
         echo -e "  ${BOLD}Models already on your system:${RESET}"
+        info "Recommended for this device: $RECOMMENDED_MODEL"
         i=1
         declare -a MODEL_ARRAY
         while IFS= read -r m; do
-            echo "    [$i] $m"
+            if [ "$m" = "$RECOMMENDED_MODEL" ]; then
+                echo "    [$i] $m  ← recommended"
+            else
+                echo "    [$i] $m"
+            fi
             MODEL_ARRAY+=("$m")
             ((i++))
         done <<< "$PULLED_MODELS"
@@ -338,8 +354,8 @@ if command -v ollama >/dev/null 2>&1; then
             MODEL="${MODEL_ARRAY[$((MODEL_CHOICE-1))]}"
             success "Using existing model: $MODEL"
         else
-            read -p "  Enter model name (e.g. qwen2.5:1.5b): " MODEL
-            MODEL=${MODEL:-qwen2.5:1.5b}
+            read -p "  Enter model name (recommended: $RECOMMENDED_MODEL): " MODEL
+            MODEL=${MODEL:-$RECOMMENDED_MODEL}
             if ! ollama list 2>/dev/null | grep -q "$MODEL"; then
                 warn "Model '$MODEL' not found locally."
                 read -p "  Pull it now? [Y/n]: " PULL
@@ -351,8 +367,8 @@ if command -v ollama >/dev/null 2>&1; then
         fi
     else
         warn "Ollama is installed but no models are pulled yet."
-        read -p "  Enter a model to pull [qwen2.5:1.5b]: " MODEL
-        MODEL=${MODEL:-qwen2.5:1.5b}
+        read -p "  Enter a model to pull [recommended: $RECOMMENDED_MODEL]: " MODEL
+        MODEL=${MODEL:-$RECOMMENDED_MODEL}
         info "Pulling '$MODEL'... this may take a while."
         ollama pull "$MODEL" || warn "Pull failed — run: ollama pull $MODEL"
     fi
@@ -364,12 +380,12 @@ else
     if [[ "$INSTALL_OLLAMA" =~ ^[Yy]$ ]]; then
         curl -fsSL https://ollama.com/install.sh | sh
         success "Ollama installed"
-        read -p "  Enter a model to pull [qwen2.5:1.5b]: " MODEL
-        MODEL=${MODEL:-qwen2.5:1.5b}
+        read -p "  Enter a model to pull [recommended: $RECOMMENDED_MODEL]: " MODEL
+        MODEL=${MODEL:-$RECOMMENDED_MODEL}
         info "Pulling '$MODEL'... this may take a while."
         ollama pull "$MODEL" || warn "Pull failed — run: ollama pull $MODEL"
     else
-        MODEL="qwen2.5:1.5b"
+        MODEL="$RECOMMENDED_MODEL"
         warn "Skipping Ollama. Make sure it's running before starting TelePort2PI."
     fi
 fi

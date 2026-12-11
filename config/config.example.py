@@ -22,7 +22,7 @@ OLLAMA_BASE_URL = "http://localhost:11434"
 
 # Default model to use on startup
 # Must be a model you have pulled via: ollama pull <model>
-DEFAULT_MODEL = "openbmb/minicpm5:q4_K_M"
+DEFAULT_MODEL = "openbmb/minicpm5:latest"
 
 # Context window size (tokens).
 # Raspberry Pi 5 8GB:  use 131072  (128k — MiniCPM5 full context)
@@ -37,7 +37,7 @@ OLLAMA_REQUEST_TIMEOUT_SECONDS = 600
 
 # Available models users can switch between
 AVAILABLE_MODELS = [
-    "openbmb/minicpm5:q4_K_M",
+    "openbmb/minicpm5:latest",
     "qwen2.5:7b",
     "qwen2.5:1.5b",
     "llama3.1:8b",
@@ -87,9 +87,10 @@ AGENT_ENABLED = True
 # Prevents infinite loops. Conservative default: 10.
 MAX_TOOL_ITERATIONS = 10
 
-# Workspace directory for filesystem tools.
-# All file operations are sandboxed to this directory.
-# Leave empty to default to the project root (~/teleport2pi).
+# Write workspace for filesystem tools.
+# The agent can READ anywhere on the host, but writes/edits are confined
+# to this directory. Leave empty to default to ~/Documents/Teleport2PI
+# (created automatically on startup).
 # Example: WORKSPACE_DIR = "/home/user/myproject"
 WORKSPACE_DIR = ""
 

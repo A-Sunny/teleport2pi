@@ -464,13 +464,18 @@ def _setup_agent(app, ollama, config) -> None:
 
     project_root = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), ".."))
 
-    # Workspace directory — defaults to project root
+    # Workspace = write sandbox. Reads are unrestricted; writes/edits are
+    # confined here. Default: ~/Documents/Teleport2PI (created if missing).
     workspace_raw = getattr(config, "WORKSPACE_DIR", "")
     if workspace_raw:
         workspace_dir = _os.path.abspath(workspace_raw)
     else:
-        workspace_dir = project_root
-    logger.info("🗂  Workspace directory: %s", workspace_dir)
+        workspace_dir = _os.path.join(_os.path.expanduser("~"), "Documents", "Teleport2PI")
+    _os.makedirs(workspace_dir, exist_ok=True)
+    logger.info(
+        "🗂  Write workspace: %s (reads unrestricted; writes confined here)",
+        workspace_dir,
+    )
 
     # Config values with safe defaults
     max_iterations = getattr(config, "MAX_TOOL_ITERATIONS", 10)

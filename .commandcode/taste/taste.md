@@ -1,3 +1,6 @@
 - Prefers model switches to unload all currently running models and lazily load the new model on the next message, with nothing loaded eagerly at switch time (/setmodel semantics). Confidence: 0.95
 - Wants device status accessible showing comprehensive host stats such as CPU and RAM. Confidence: 0.9
 - For the open-source TelePort2PI bot published on GitHub, wants the assistant-created `tests/` folder kept local-only and gitignored, not tracked/committed as part of the shipped software. Confidence: 0.9
+- For TelePort2PI installer/setup, prefers minimal prompts: only ask agent mode, model (showing the recommended model), shell tool (with warning), git tool, and web search; do not ask for other settings such as context size, timeouts, tool iterations, rate limit, history turns, or confirmation timeout — derive context from the device/default model choice (131k for 8GB Pi, 32k for other Pi). Confidence: 0.95
+- For TelePort2PI, wants the default workspace to be ~/Documents/Teleport2PI with writes confined there, while the agent should be able to read files from anywhere on the host. Confidence: 0.95
+- For TelePort2PI installer/config, the recommended/default model is `openbmb/minicpm5:latest`. Confidence: 0.9

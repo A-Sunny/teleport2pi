@@ -168,7 +168,7 @@ nano config/config.py
 TELEGRAM_BOT_TOKEN = "your-token"
 ALLOWED_USER_IDS = [123456789]
 OLLAMA_BASE_URL = "http://localhost:11434"
-DEFAULT_MODEL = "openbmb/minicpm5:q4_K_M"
+DEFAULT_MODEL = "openbmb/minicpm5:latest"
 RATE_LIMIT_PER_MINUTE = 10
 MAX_HISTORY_TURNS = 10
 ```
@@ -178,7 +178,7 @@ MAX_HISTORY_TURNS = 10
 ```python
 AGENT_ENABLED = True          # Enable agent mode (default: False)
 MAX_TOOL_ITERATIONS = 10      # Max tool calls per request
-WORKSPACE_DIR = ""            # Sandbox dir (default: project root)
+WORKSPACE_DIR = ""            # Write workspace (default: ~/Documents/Teleport2PI); reads are unrestricted
 TOOL_TIMEOUT = 30             # Seconds per tool call
 MAX_TOOL_OUTPUT = 20000       # Max chars from any tool
 
@@ -289,7 +289,7 @@ registry.register(Tool(
 - Access restricted to `ALLOWED_USER_IDS` — enforced at the application level
 - Rate limiting prevents abuse
 - Long-polling — **no inbound ports required**
-- Workspace sandbox: all file operations confined to `WORKSPACE_DIR`
+- Write workspace: the agent can read anywhere on the host, but writes/edits are confined to `WORKSPACE_DIR` (default `~/Documents/Teleport2PI`)
 - Path traversal blocked via `os.path.realpath()` + workspace boundary check
 - Shell tool: sanitized environment, no secrets passed to subprocess
 - Dangerous operations require inline keyboard confirmation
@@ -328,7 +328,7 @@ sudo journalctl -u teleport2pi -f
 | Tool calling not working | Use a model that supports tool calling (e.g., `qwen2.5`, `llama3.1`) |
 | Confirmation dialog not appearing | Check `AGENT_ENABLED = True` in config |
 | Skills not found | Check `SKILLS_DIR` path and that `SKILL.md` has valid front-matter |
-| Path traversal blocked | All file tools are sandboxed to `WORKSPACE_DIR` by design |
+| Path traversal blocked | Writes/edits are confined to `WORKSPACE_DIR` by design (reads are unrestricted) |
 
 ---
 
