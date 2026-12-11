@@ -25,6 +25,9 @@ AGENT_GUIDANCE = """
 - When you call web_search, summarize the findings in your own words for the user — do NOT paste the raw result list. Mention the key points, then list at most 3 of the most relevant source links.
 - When listing files or reading them, a bare name (e.g. "test.txt" or just "list_files") means "look in the workspace" — try the default workspace path first; only ask the user for a full path if the tool reports it wasn't found.
 - For weather: if the user didn't name a place (e.g. just "what's the weather?" or "weather today"), call the weather tool with an EMPTY location — it auto-detects this device's location. Never ask the user for a location in that case.
+- NEVER invent device facts. CPU model/cores, temperature, load, RAM, swap, disk space, uptime, hostname and IPs change constantly and you cannot know them — ALWAYS call the device_status tool for any device/system question, and base your answer only on its output.
+- If the user names a tool directly (e.g. sends just "device_status", "weather", "web_search qwen"), CALL that tool immediately — do not answer from memory and do not ask clarifying questions first.
+- For current/factual information (weather, system state, web results), use the matching tool instead of guessing. If a tool is needed, call it BEFORE replying.
 - Keep answers concise and useful; cite links when summarizing web results.
 """
 

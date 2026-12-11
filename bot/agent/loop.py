@@ -150,6 +150,7 @@ class AgentLoop:
         tools_available = bool(tools_schema)
         tool_names = [t.get("function", {}).get("name", "?") for t in tools_schema]
         tools_unsupported_by_model = False
+        _nudged_for_tool = False
         logger.info(
             "Agent tools available for user %s: %s",
             user_id, ", ".join(tool_names) if tool_names else "(none — plain chat only)",
@@ -226,6 +227,32 @@ class AgentLoop:
 
             # ── Plain response (no tool calls) ────────────────────────────
             if not tool_calls:
+                # Guardrail: user explicitly named an available tool
+                # (e.g. sent just "device_status") but the model answered
+                # from memory. Re-ask once with a hard instruction instead
+                # of returning fabricated facts.
+                if (
+                    iterations == 0
+                    and tools_schema
+                    and not tools_unsupported_by_model
+                    and not _nudged_for_tool
+                ):
+                    named = _explicitly_named_tool(messages, tool_names)
+                    if named:
+                        _nudged_for_tool = True
+                        logger.info(
+                            "Model answered directly despite user naming tool '%s' — nudging once",
+                            named,
+                        )
+                        await _status(f"🔧 {named}...")
+                        messages.append({
+                            "role": "system",
+                            "content": (
+                                f"You must call the {named} tool now to answer this. "
+                                "Do not invent values — use the tool result."
+                            ),
+                        })
+                        continue
                 if tools_unsupported_by_model:
                     note = (
                         "\n\n_⚠️ Tool calling isn't supported by this model, "
@@ -326,6 +353,30 @@ class AgentLoop:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _explicitly_named_tool(messages: list[dict], tool_names: list[str]) -> Optional[str]:
+    """Return the tool name the user explicitly invoked, if any.
+
+    Matches a whole-word tool name (e.g. "device_status") at the start of
+    the newest user message, so "device_status" or "weather tokyo" trigger
+    the nudge while normal questions ("what's the weather?") don't.
+    """
+    if not tool_names:
+        return None
+    user_text = ""
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            user_text = (msg.get("content") or "").strip().lower()
+            break
+    if not user_text:
+        return None
+    first_token = user_text.split()[0].strip("`'\".,:;()[]{}") if user_text.split() else ""
+    for name in tool_names:
+        lname = name.lower()
+        if first_token == lname or user_text == lname or user_text.startswith(lname + " "):
+            return name
+    return None
+
 
 def _fmt_args(args: dict, max_len: int = 60) -> str:
     """Format arguments for a status message."""
